@@ -37,7 +37,7 @@ Requires a stable Rust toolchain. `nih_plug` is pinned to a git revision.
 | `src/link.rs` | Process-wide Summing / channel-count link between instances |
 | `src/editor.rs` | egui front panel |
 | `MANUAL.md` | Product manual |
-| `tools/measure.py` | Offline measurement vs bx_console (pedalboard); `tools/render_abx.py` blind A/B set |
+| `tools/measure.py` | Offline measurement vs bx_console (pedalboard) and Waves NLS (`tools/auhost.swift`); `tools/render_abx.py` blind A/B set |
 | `docs/validation/` | Measurement evidence |
 
 ## Status

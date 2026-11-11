@@ -1,6 +1,6 @@
-# Blind A/B set from a folder of stems: plain sum, console_sum, and each bx_console model, all
-# level-matched and renamed at random. The answer key goes to a separate file.
-# Run: uv run --with pedalboard --with numpy python -I tools/render_abx.py STEMS_DIR OUT_DIR
+# Blind A/B set from a folder of stems: plain sum, console_sum, each bx_console model and each Waves
+# NLS studio, all level-matched and renamed at random. The answer key goes to a separate file.
+# Needs target/auhost (see tools/auhost.swift). Run: uv run --with pedalboard --with numpy python -I tools/render_abx.py STEMS_DIR OUT_DIR
 import json
 import random
 import sys
@@ -43,6 +43,8 @@ def main():
     renders = {"plain sum": sum(stems), "console_sum": ours.render(stems)}
     for model in measure.BX_NEUTRAL:
         renders["bx_console " + model] = measure.Bx(model, n).render(stems)
+    for studio in measure.NLS_STUDIOS:
+        renders["Waves NLS " + studio] = measure.Nls(studio, n).render(stems)
 
     # Same loudness for every version, then one common trim so none of them clips.
     ref = rms(renders["plain sum"])

@@ -54,7 +54,8 @@ The channel instance ignores it. The core saturates on flux, so the low end goes
 | 100 % | −29 dB | −19 dB | −42 dB |
 
 The default is a design target: low enough at 0 VU to stay out of the way on its own, there when
-you push it. For a nearly transparent bus like bx_console's (harmonics under −100 dBc), use
+you push it. At 50 Hz it sits between Waves NLS Mike (−56 dB) and Nevo (−70 dB) at their defaults,
+and it is cleaner than all three NLS studios above the low end. For a nearly transparent bus like bx_console's (harmonics under −100 dBc), use
 Drive 0 %. Even harmonics sit 15–20 dB under the odd ones, and their size differs per unit.
 
 ### Channels (1–48)

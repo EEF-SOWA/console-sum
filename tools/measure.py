@@ -1,16 +1,20 @@
 # Offline measurement harness: renders console_sum and bx_console through the same host (pedalboard)
-# and writes comparable numbers. Run: uv run --with pedalboard --with numpy python -I tools/measure.py OUT_DIR [DUT...]
+# (and Waves NLS through tools/auhost.swift) and writes comparable numbers. Run: uv run --with pedalboard --with numpy python -I tools/measure.py OUT_DIR [DUT...]
 import json
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
 import pedalboard
+from pedalboard.io import AudioFile
 
 SR = 48000
 BLOCK = 512
 OURS = Path(__file__).resolve().parent.parent / "target/bundled/console_sum.vst3"
 BX = "/Library/Audio/Plug-Ins/VST3/bx_console {}.vst3"
+AUHOST = OURS.parent.parent / "auhost"  # swiftc -O tools/auhost.swift -o target/auhost
 
 # Everything that is not the console's own character switched off. thd / v-gain stay at the shipped
 # defaults: they are the character being referenced.
@@ -68,6 +72,52 @@ class Bx:
 
     def params(self):
         return {"channel": dump(self.ch[0])}
+
+
+class AuHost:
+    """One AudioUnit kept open in tools/auhost.swift (Waves takes ~20 s to open, pedalboard cannot
+    scan its shell). Renders through temp WAV files."""
+
+    def __init__(self, subtype, settings):
+        args = [str(AUHOST), subtype, "ksWV", f"sr={SR}"] + [f"{k}={v}" for k, v in settings.items()]
+        self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, text=True)
+        # The Waves shell prints its own banner on stdout, without a trailing newline.
+        while not self.p.stdout.readline().strip().endswith("ready"):
+            assert self.p.poll() is None, f"auhost {subtype} failed to start"
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def __call__(self, x):
+        src, dst = self.tmp / "in.wav", self.tmp / "out.wav"
+        with AudioFile(str(src), "w", SR, 2, bit_depth=32) as f:
+            f.write(x.astype(np.float32))
+        self.p.stdin.write(f"{src} {dst}\n")
+        self.p.stdin.flush()
+        assert self.p.stdout.readline().strip() == "ok", "auhost render failed"
+        with AudioFile(str(dst)) as f:
+            return f.read(f.frames)
+
+
+class Nls:
+    """Waves NLS: a Channel per track (one unit, reset between tracks: offline there is no way to
+    give each track its own console channel), the DAW's linear sum, then the Buss. Drive 0 and
+    Noise off are its shipped defaults."""
+
+    def __init__(self, studio, n=1):
+        k = NLS_STUDIOS.index(studio)
+        self.ch, self.bus = NLS_UNITS.setdefault(studio, (AuHost("SSCS", {43: k}), AuHost("SMSS", {44: k})))
+        self.name = "Waves NLS " + studio
+        self.settings = {"studio": studio, "channel": "defaults", "buss": "defaults (Drive 0, Noise off)"}
+
+    def render(self, tracks):
+        return self.bus(sum(self.ch(t) for t in tracks))
+
+    def params(self):
+        return self.settings
+
+
+NLS_STUDIOS = ["Spike", "Mike", "Nevo"]
+NLS_UNITS = {}  # studio -> open units, shared by every Nls(n): opening is the slow part
 
 
 def sine(f, db, secs=1.0, phase=0.0):
@@ -180,6 +230,8 @@ def main():
     duts = [("console_sum", Ours, Ours)]
     duts += [(m, (lambda m: lambda n=1: Bx(m, n))(m), (lambda m: lambda n: Bx(m, n))(m))
              for m in BX_NEUTRAL]
+    duts += [("Waves NLS " + s, (lambda s: lambda n=1: Nls(s, n))(s), (lambda s: lambda n: Nls(s, n))(s))
+             for s in NLS_STUDIOS]
     only = sys.argv[2:]  # optional DUT names, e.g. console_sum
     for name, dut, make in duts:
         if only and name not in only:
