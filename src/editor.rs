@@ -35,6 +35,8 @@ pub fn create(params: Arc<ConsoleSumParams>, clip: Arc<AtomicBool>) -> Option<Bo
 
             let bus = params.mode.value() == Mode::Bus;
             egui::CentralPanel::default().show(ctx, |ui| {
+                // Scrolls instead of clipping if a mode shows more than the window fits.
+                egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.add(ParamSlider::for_param(&params.mode, setter));
                 ui.add(ParamSlider::for_param(&params.summing, setter));
                 ui.horizontal(|ui| {
@@ -104,6 +106,7 @@ pub fn create(params: Arc<ConsoleSumParams>, clip: Arc<AtomicBool>) -> Option<Bo
                             .weak(),
                     );
                 }
+                });
             });
         },
     )
