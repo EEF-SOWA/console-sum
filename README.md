@@ -1,0 +1,42 @@
+# Console Sum
+
+A summing console you insert and forget. The interaction grows with the number of tracks, because
+the channel encoder and the bus decoder are an exact mathematical pair — one track cancels to the
+last bit, thirty-two do not.
+
+VST3 and CLAP, 0 samples latency, ~0.6 % of one core for a 32-channel bus.
+
+See [MANUAL.md](MANUAL.md) for how to use it, what the controls do, and the measured limits.
+
+## Build
+
+```sh
+cargo test                      # 25 tests: null, IMD growth, hysteresis, loading, golden render
+cargo run --release --bin console_sum            # standalone, no DAW needed
+cargo run --release -p xtask -- bundle console_sum --release
+# -> target/bundled/console_sum.{vst3,clap,app}
+```
+
+Install (per-user, no admin):
+
+```sh
+cp -R target/bundled/console_sum.vst3 ~/Library/Audio/Plug-Ins/VST3/
+cp -R target/bundled/console_sum.clap ~/Library/Audio/Plug-Ins/CLAP/
+```
+
+Requires a stable Rust toolchain. `nih_plug` is pinned to a git revision.
+
+## Layout
+
+| File | Contents |
+|---|---|
+| `src/dsp.rs` | The cubic encode/decode pair, transformer path, crosstalk, loading, tolerance EQ |
+| `src/hysteresis.rs` | Jiles-Atherton core, field-domain integration |
+| `src/lib.rs` | Parameters, audio IO, process |
+| `src/editor.rs` | egui front panel |
+| `MANUAL.md` | Product manual |
+
+## Status
+
+Validated with `pluginval --strictness-level 10` (VST3). Not yet: AU (by decision), Windows build,
+code signing, presets, licensing.
