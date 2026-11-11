@@ -11,7 +11,8 @@ See [MANUAL.md](MANUAL.md) for how to use it, what the controls do, and the meas
 ## Build
 
 ```sh
-cargo test                      # 33 tests: null, IMD growth, hysteresis, loading, golden render
+cargo test                      # 39 tests: null, IMD growth, hysteresis, loading, block-size
+                                #   and sample-rate invariance, golden render
 cargo run --release --bin console_sum            # standalone, no DAW needed
 cargo run --release -p xtask -- bundle console_sum --release
 # -> target/bundled/console_sum.{vst3,clap,app}
@@ -36,6 +37,8 @@ Requires a stable Rust toolchain. `nih_plug` is pinned to a git revision.
 | `src/link.rs` | Process-wide Summing / channel-count link between instances |
 | `src/editor.rs` | egui front panel |
 | `MANUAL.md` | Product manual |
+| `tools/measure.py` | Offline measurement vs bx_console (pedalboard); `tools/render_abx.py` blind A/B set |
+| `docs/validation/` | Measurement evidence |
 
 ## Status
 

@@ -1,0 +1,53 @@
+# bx_console reference measurement (2026-11-11)
+
+## Method
+
+`tools/measure.py` hosts every plugin in the same process with pedalboard at 48 kHz, 512-sample
+blocks, and writes one JSON per device with the full parameter dump.
+
+- **console_sum**: one Channel instance per track, plain sum, one Bus instance. Link and Auto are
+  off so the instances do not share state between renders.
+- **bx_console SSL 4000 E, N, AMEK 9099**: one channel strip per track, plain sum, which is how bx
+  is used (it has no summing stage). Filters, dynamics, EQ, mono maker and width are off. THD and
+  V-Gain stay at their shipped defaults.
+
+Tones use whole-hertz frequencies over the last half second, so the FFT bins are coherent.
+`interaction_db` is `out(all) - Σ out(each alone) + (N-1)·out(silence)`: only the cross terms
+between tracks remain, because console_sum's noise is deterministic and additive.
+
+`baseline/` is the code before the recalibration (`55f6dba`), `after/` is after (`2fa89d5`).
+`SUMMARY.md` in each is `tools/summary.py` over the JSON files.
+
+## What bx is, and is not, a reference for
+
+Hosted offline, bx_console's THD control has no measurable effect. With noise off, THD Off and THD
+−30 render bit-identically on N and 9099, and differ by −111 dB on the 4000 E. Its harmonics stay
+below −100 dBc at every level tested. This could be the host, the licence state, or the design.
+It was not resolved, so bx is used only for:
+
+- transparency at nominal level: flat to ±0.1 dB, harmonics under −100 dBc
+- noise floor: −90 to −100 dBFS RMS at default V-Gain
+- channel matching: L/R within 0.1 dB
+
+Its inter-track interaction is zero by design (each strip is independent, and the sum is linear).
+The numbers in its `interaction_db` column are its random noise, not interaction. console_sum's
+interaction is its own design, with no bx counterpart.
+
+## Pass criteria (console_sum, defaults, 16 channels)
+
+| Criterion | Target | after/ |
+|---|---|---|
+| THD 1 kHz @ −18 dBFS | ≤ −80 dB | −84.4 |
+| THD 50 Hz @ −18 dBFS | ≤ −55 dB | −58.6 |
+| Response 32 Hz – 20 kHz @ −30 dBFS | within ±0.3 dB | −0.22 … +0.10 |
+| L/R match at 16 kHz | ≤ 0.2 dB | 0.09 |
+| Noise DC | < 1e-7 | 1e-8 |
+| Alias spur, 15 kHz @ −6 dBFS | ≤ −80 dBc | −94.7 |
+| Host block size changes output | never | bit-identical at 1 / 64 / 4096 (unit test) |
+| 44.1 / 48 / 96 kHz, 1 kHz gain | within 0.1 dB | unit test |
+
+## Listening
+
+`tools/render_abx.py STEMS_DIR OUT_DIR` renders a plain sum, console_sum and the three bx models
+from a folder of WAV stems. The versions are level-matched by RMS, renamed A–E at random, and the
+answers go to `KEY.json`. Listening was not done here; it needs real multitrack stems and ears.

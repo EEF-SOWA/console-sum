@@ -29,10 +29,12 @@ That is the whole workflow. Everything else has a default that does nothing.
 
 ### Summing (0–100 %)
 The amount. On a channel it bends the signal with `f(x) = x − a·x³`; on the bus the matching
-`f⁻¹` undoes it. The curve pair cancels to the last bit (−178 dBFS in the bench test). The full plugin adds a
-tiny tolerance EQ, a bandwidth rolloff and a noise floor on top, so one track is *nearly*
-transparent, not bit-exact. Two tracks produce intermodulation; thirty-two
-produce a lot more.
+`f⁻¹` undoes it. Around the pair sits a pre-emphasis: the channel encodes 6 dB less below
+120 Hz and above 5 kHz, and the bus restores exactly that after decoding. One track through the
+plugin on **Clean** comes back within 10⁻⁶ (−120 dB). Two tracks intermodulate; sixteen do more.
+The emphasis keeps that interaction out of the places where it sounds bad: the kick modulating the
+whole mix, and top-end products folding back below Nyquist (−48 dB instead of −34 dB for two loud
+top-end tracks).
 
 **It must be identical on the channel and bus instances.** A mismatch is a different decode
 curve and it will sound wrong. **Link Summing** keeps the instances in one host process in step
@@ -42,7 +44,17 @@ the value by hand.
 
 ### Drive (0–100 %)
 How hard the output transformer core is pushed, and how much the fan ports bleed between L and R.
-This is the only control that behaves differently between modes: the channel instance ignores it.
+The channel instance ignores it. The core saturates on flux, so the low end goes first:
+
+| Drive | THD, 50 Hz @ −18 dBFS | 50 Hz @ −6 dBFS | 1 kHz @ −6 dBFS |
+|---|---|---|---|
+| 0 % | off | off | off |
+| 30 % (default) | −59 dB | −47 dB | −73 dB |
+| 70 % | −42 dB | −30 dB | −55 dB |
+| 100 % | −29 dB | −19 dB | −42 dB |
+
+The default is what a well-kept desk measures at 0 VU: inaudible on its own, there when you push
+it. Even harmonics sit 15–20 dB under the odd ones, and their size differs per unit.
 
 ### Channels (1–48)
 How many tracks you are summing. With **Auto** on, the bus uses the number of Channel instances
@@ -53,8 +65,9 @@ core, and the noise floor those channels would contribute. It is a character con
 what your session actually looks like.
 
 ### Random
-Rerolls this instance's console unit: a small tolerance EQ, the core's standing bias (which is what
-gives even harmonics), the flux integrator corner, the crosstalk delay, the noise colour. Press it
+Rerolls this instance's console unit: ±0.2 dB around 8 kHz, ±0.15 dB around 60–100 Hz, ±0.1 dB of
+gain, the core's asymmetry (which is what gives even harmonics), the flux integrator corner, the
+crosstalk delay, the noise colour. Press it
 on each channel and they stop being carbon copies of each other.
 
 ### Mode
@@ -90,8 +103,11 @@ With nothing routed, both are completely inert and the buffers the host hands us
 ## Gain staging
 
 - The inserts are **pre-fader**. Keep DAW faders at unity and use the plugin's **Fader**.
-- At high Summing the bus input clamps softly above about −3.7 dBFS peak at 100 % (more headroom
-  at lower settings). A hot 32-track sum can reach it; pull the channel levels down, not the bus.
+- Reference level is **−18 dBFS = 0 VU**. The transformer and the noise floor are calibrated to it,
+  so tracks that peak around −18 to −10 dBFS behave like a real desk.
+- At high Summing the bus input leaves the exact decode above about −3.7 dBFS peak at 100 % (more
+  headroom at lower settings). Past that point it limits softly instead of splattering. A hot
+  32-track sum can reach it; pull the channel levels down, not the bus.
 - On a Bus instance the **Clip** LED lights when the input reaches that clamp. Drive, Channels,
   Bleed, Load, Channels and the Light / Heavy buttons only show in Bus mode; Channel mode shows
   Fader instead of Output.
@@ -103,10 +119,9 @@ With nothing routed, both are completely inert and the buffers the host hands us
 
 - Not a tape/console "colour" plugin. There is no EQ curve to pick and no drive preset that makes
   it sound like a specific desk.
-- Not an oversampled design. The cubic is memoryless, so a near-Nyquist full-scale tone generates a
-  folded-back third harmonic: measured at about −35 dB for a 15 kHz tone at −1 dBFS, and −46 dB at
-  −6 dBFS. Oversampling would remove that but it would also destroy the exact single-channel null,
-  which is the entire point of the design. The null wins.
+- Not an oversampled design. Oversampling would break the exact single-channel null, which is the
+  point of the design. Aliasing is kept down instead: one track through the bus measures −95 dBc at
+  15 kHz −6 dBFS, and the pre-emphasis lowers what summed top-end tracks fold back.
 - Not a compressor. **Load** moves distortion and bandwidth, not level.
 
 ---
@@ -115,13 +130,21 @@ With nothing routed, both are completely inert and the buffers the host hands us
 
 | Property | Value |
 |---|---|
-| Single channel null (encode → decode) | −178 dBFS |
-| Third harmonic foldback, 15 kHz @ −1 dBFS | −35 dB |
-| Third harmonic foldback, 15 kHz @ −6 dBFS | −46 dB |
+| Curve pair null (encode → decode) | −178 dBFS |
+| One track through the plugin, Clean | < 10⁻⁶ (−120 dB) |
+| THD at defaults, 50 Hz / 1 kHz @ −18 dBFS | −59 / −84 dB |
+| Frequency response at defaults, 32 Hz / 20 kHz | −0.2 / −0.25 dB |
+| IMD (SMPTE 60 Hz + 7 kHz) at defaults | −43 dB |
+| Alias spur, 15 kHz @ −6 dBFS | −95 dBc |
+| Two loud top-end tracks, folded product | −48 dB |
 | Crosstalk, Drive 0 → 1 | −74 dB → −60 dB |
-| Noise floor, 1 → 32 channels | −108 → −93 dBFS |
+| Noise floor, 16 channels | −108.5 dBFS RMS (about −120 for one, −105 for 32) |
+| Output identical at any host block size and within 0.1 dB across 44.1–96 kHz | yes |
 | Latency | 0 samples |
-| CPU, 32-channel bus instance | ~0.6 % of one core |
+| CPU, 32-channel bus instance | ~0.8 % of one core |
+
+How these were measured, and how bx_console compares on the same host, is in
+`docs/validation/2026-11-11-bx-reference/`.
 
 ---
 
