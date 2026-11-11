@@ -11,7 +11,7 @@ See [MANUAL.md](MANUAL.md) for how to use it, what the controls do, and the meas
 ## Build
 
 ```sh
-cargo test                      # 25 tests: null, IMD growth, hysteresis, loading, golden render
+cargo test                      # 33 tests: null, IMD growth, hysteresis, loading, golden render
 cargo run --release --bin console_sum            # standalone, no DAW needed
 cargo run --release -p xtask -- bundle console_sum --release
 # -> target/bundled/console_sum.{vst3,clap,app}
@@ -33,10 +33,11 @@ Requires a stable Rust toolchain. `nih_plug` is pinned to a git revision.
 | `src/dsp.rs` | The cubic encode/decode pair, transformer path, crosstalk, loading, tolerance EQ |
 | `src/hysteresis.rs` | Jiles-Atherton core, field-domain integration |
 | `src/lib.rs` | Parameters, audio IO, process |
+| `src/link.rs` | Process-wide Summing / channel-count link between instances |
 | `src/editor.rs` | egui front panel |
 | `MANUAL.md` | Product manual |
 
 ## Status
 
-Validated with `pluginval --strictness-level 10` (VST3). Not yet: AU (by decision), Windows build,
-code signing, presets, licensing.
+Validated with `pluginval --strictness-level 10` (VST3). Not yet: AU (by decision), Windows signing and
+macOS notarization (needs an Apple developer account), presets, licensing. CI builds Windows and macOS.

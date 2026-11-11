@@ -1,14 +1,16 @@
 mod dsp;
 mod editor;
 mod hysteresis;
+mod link;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use nih_plug::prelude::*;
 use nih_plug_egui::EguiState;
 
 use dsp::{BusFeed, Console, Mode as DspMode, Settings};
+use link::SHARED;
 
 #[derive(Enum, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -46,6 +48,21 @@ pub struct ConsoleSumParams {
     pub bleed: FloatParam,
     #[id = "load"]
     pub load_amt: FloatParam,
+    /// Bypasses everything except the cubic pair, so the single-channel null can be checked.
+    #[id = "clean"]
+    pub clean: BoolParam,
+    /// Channel-mode level before the encoder. Keep the DAW fader at unity and mix with this.
+    #[id = "fader"]
+    pub fader: FloatParam,
+    /// Follow the Summing value shared by every instance in this host.
+    #[id = "link"]
+    pub link: BoolParam,
+    /// Bus uses the number of live Channel instances instead of the Channels knob.
+    #[id = "autoch"]
+    pub auto_ch: BoolParam,
+    /// Packed (stamp, step) of this instance's last Summing change; decides who wins on reload.
+    #[persist = "link-state"]
+    link_state: Arc<AtomicU64>,
 }
 
 fn pct(v: f32) -> String {
@@ -59,7 +76,7 @@ fn pct_arc() -> Arc<dyn Fn(f32) -> String + Send + Sync> {
 impl Default for ConsoleSumParams {
     fn default() -> Self {
         Self {
-            editor_state: EguiState::from_size(420, 330),
+            editor_state: EguiState::from_size(420, 370),
             summing: FloatParam::new("Summing", 0.35, FloatRange::Linear { min: 0.0, max: 1.0 })
                 // DSP quantizes to 1/32 so channel and bus agree; show the same steps.
                 .with_step_size(1.0 / 32.0)
@@ -77,6 +94,13 @@ impl Default for ConsoleSumParams {
                 .with_value_to_string(pct_arc()),
             load_amt: FloatParam::new("Load", 0.0, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_value_to_string(pct_arc()),
+            clean: BoolParam::new("Clean", false),
+            fader: FloatParam::new("Fader", 0.0, FloatRange::Linear { min: -60.0, max: 12.0 })
+                .with_unit(" dB")
+                .with_smoother(SmoothingStyle::Linear(20.0)),
+            link: BoolParam::new("Link", true),
+            auto_ch: BoolParam::new("Auto", true),
+            link_state: Arc::new(AtomicU64::new(0)),
         }
     }
 }
@@ -86,6 +110,60 @@ pub struct ConsoleSum {
     dsp: Console,
     /// Bus input reached the clamp; the editor reads and clears it.
     clip: Arc<AtomicBool>,
+    /// This instance is counted in `SHARED.channels`.
+    counted: bool,
+    /// Own Summing step at the last block; `None` before the first one.
+    last_step: Option<u8>,
+}
+
+impl ConsoleSum {
+    fn set_counted(&mut self, on: bool) {
+        match (on, self.counted) {
+            (true, false) => SHARED.channel_added(),
+            (false, true) => SHARED.channel_removed(),
+            _ => {}
+        }
+        self.counted = on;
+    }
+
+    /// The Summing every linked instance agrees on; the newest change among them wins.
+    fn summing(&mut self) -> f32 {
+        let own = self.params.summing.value();
+        let own_step = link::step_of(own);
+        let mut out = own;
+        if self.params.link.value() {
+            let state = &self.params.link_state;
+            if self.last_step.is_none() || SHARED.step().is_none() {
+                let saved = state.load(Ordering::Relaxed);
+                SHARED.publish(if saved != 0 { saved } else { link::pack(1, own_step) });
+            } else if Some(own_step) != self.last_step && Some(own_step) != SHARED.step() {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(1, |d| d.as_millis() as u64);
+                let packed = link::pack(now, own_step);
+                state.store(packed, Ordering::Relaxed);
+                SHARED.publish(packed);
+            }
+            if let Some(step) = SHARED.step() {
+                out = step as f32 / link::STEPS as f32;
+            }
+        }
+        self.last_step = Some(own_step);
+        out
+    }
+}
+
+impl Drop for ConsoleSum {
+    fn drop(&mut self) {
+        self.set_counted(false);
+    }
+}
+
+/// A routed sidechain as an L/R pair; a mono bus feeds both sides.
+fn pair<'a>(b: Option<&'a Buffer<'_>>) -> Option<(&'a [f32], &'a [f32])> {
+    let ch = b?.as_slice_immutable();
+    let l = &ch.first()?[..];
+    Some((l, ch.get(1).map_or(l, |c| &c[..])))
 }
 
 impl Default for ConsoleSum {
@@ -94,6 +172,8 @@ impl Default for ConsoleSum {
             params: Arc::new(ConsoleSumParams::default()),
             dsp: Console::new(48000.0),
             clip: Arc::new(AtomicBool::new(false)),
+            counted: false,
+            last_step: None,
         }
     }
 }
@@ -110,17 +190,19 @@ impl Plugin for ConsoleSum {
             main_input_channels: NonZeroU32::new(2),
             main_output_channels: NonZeroU32::new(2),
             // Sidechain: route another bus here and Bleed pulls from it instead of from this
-            // bus's own opposite channel.
-            aux_input_ports: &[new_nonzero_u32(2)],
+            // bus's own opposite channel. The second one only adds to Load.
+            aux_input_ports: &[new_nonzero_u32(2), new_nonzero_u32(2)],
             ..AudioIOLayout::const_default()
         },
         AudioIOLayout {
             main_input_channels: NonZeroU32::new(1),
             main_output_channels: NonZeroU32::new(1),
-            aux_input_ports: &[new_nonzero_u32(1)],
+            aux_input_ports: &[new_nonzero_u32(1), new_nonzero_u32(1)],
             ..AudioIOLayout::const_default()
         },
     ];
+
+    const SAMPLE_ACCURATE_AUTOMATION: bool = true;
 
     type SysExMessage = ();
     type BackgroundTask = ();
@@ -143,6 +225,11 @@ impl Plugin for ConsoleSum {
         true
     }
 
+    fn deactivate(&mut self) {
+        self.set_counted(false);
+        self.last_step = None;
+    }
+
     fn reset(&mut self) {
         self.dsp.reset();
     }
@@ -153,38 +240,32 @@ impl Plugin for ConsoleSum {
         aux: &mut AuxiliaryBuffers,
         _context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
-        // shortcut: block-rate params, upgrade to per-sample smoothing if zipper noise shows up.
+        let mode: DspMode = self.params.mode.value().into();
+        self.set_counted(mode == DspMode::Channel);
+
+        let live = SHARED.channels();
+        let channels = if self.params.auto_ch.value() && live > 0 {
+            live.min(48)
+        } else {
+            self.params.channels.value().max(1) as u32
+        };
+        let summing = self.summing();
         self.dsp.set(Settings {
-            summing: self.params.summing.value(),
+            summing,
             drive: self.params.drive.value(),
-            channels: self.params.channels.value().max(1) as u32,
+            channels,
             seed: self.params.seed.value().max(0) as u64,
         });
-        let mode = self.params.mode.value().into();
 
         let bleed = self.params.bleed.value();
         let load = self.params.load_amt.value();
         // Unrouted sidechains still hand us a buffer; it is all zeroes, so the test is on the knobs.
-        let wanted = bleed > 0.0 || load > 0.0;
-        let sc_l: &[f32] = match aux.inputs.first() {
-            Some(b) if wanted => b.as_slice_immutable().first().map(|c| &c[..]).unwrap_or(&[]),
-            _ => &[],
-        };
-        let sc_r: &[f32] = match aux.inputs.first() {
-            Some(b) if wanted => {
-                let ch = b.as_slice_immutable();
-                if ch.len() > 1 {
-                    &ch[1][..]
-                } else {
-                    sc_l
-                }
-            }
-            _ => &[],
-        };
         let feed = BusFeed {
             bleed,
             load,
-            sc: if sc_l.is_empty() { None } else { Some((sc_l, sc_r)) },
+            sc: if bleed > 0.0 || load > 0.0 { pair(aux.inputs.first()) } else { None },
+            sc_load: if load > 0.0 { pair(aux.inputs.get(1)) } else { None },
+            clean: self.params.clean.value(),
         };
 
         let slices = buffer.as_slice();
@@ -192,6 +273,15 @@ impl Plugin for ConsoleSum {
             return ProcessStatus::Normal;
         }
         let frames = slices[0].len();
+        // Channel mode mixes with the in-plugin fader, ahead of the encoder where it belongs.
+        if mode == DspMode::Channel {
+            for i in 0..frames {
+                let g = util::db_to_gain(self.params.fader.smoothed.next());
+                for ch in slices.iter_mut() {
+                    ch[i] *= g;
+                }
+            }
+        }
         if slices.len() == 1 {
             let empty: &mut [f32] = &mut [];
             self.dsp.process_sc(mode, slices[0], empty, feed);
@@ -204,11 +294,13 @@ impl Plugin for ConsoleSum {
             self.clip.store(true, Ordering::Relaxed);
         }
 
-        // Output trim last, so it also absorbs the level a preset changed.
-        for i in 0..frames {
-            let g = util::db_to_gain(self.params.trim.smoothed.next());
-            for ch in slices.iter_mut() {
-                ch[i] *= g;
+        // Output trim only after the decoder: after the encoder it would break the pair.
+        if mode == DspMode::Bus {
+            for i in 0..frames {
+                let g = util::db_to_gain(self.params.trim.smoothed.next());
+                for ch in slices.iter_mut() {
+                    ch[i] *= g;
+                }
             }
         }
         ProcessStatus::Normal

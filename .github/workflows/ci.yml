@@ -1,0 +1,19 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [macos-14, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Includes golden_render, which fails if a change quietly alters the sound.
+      - run: cargo test --release
+      - run: cargo run --release -p xtask -- bundle console_sum --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: console_sum-${{ matrix.os }}
+          path: target/bundled/

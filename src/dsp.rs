@@ -52,6 +52,10 @@ pub struct BusFeed<'a> {
     pub load: f32,
     /// Routed sidechain, `None` when nothing is routed (or the host hands us silence).
     pub sc: Option<(&'a [f32], &'a [f32])>,
+    /// A second routed bus. It only adds to the supply load; Bleed never reads it.
+    pub sc_load: Option<(&'a [f32], &'a [f32])>,
+    /// Only the cubic pair: tolerance EQ, crosstalk, transformer, bandwidth and noise are off.
+    pub clean: bool,
 }
 
 /// Keeps decaying state out of the denormal range, where every sample costs a trap.
@@ -356,6 +360,9 @@ pub struct Console {
     load_env: f32,
     /// 1.0 unloaded, up to 1.35 at full load.
     load: f32,
+    /// Drive is above zero; the transformer also needs `!clean` to run.
+    drive_on: bool,
+    clean: bool,
     /// Set when a bus input reached the soft clamp's knee; cleared by `take_clip`.
     clipped: bool,
 }
@@ -384,6 +391,8 @@ impl Console {
             load_env: 0.0,
             load: 1.0,
             clipped: false,
+            drive_on: false,
+            clean: false,
         };
         c.set_sample_rate(sample_rate);
         c
@@ -416,13 +425,14 @@ impl Console {
         let n = s.channels.max(1) as f32;
         let drive = s.drive.clamp(0.0, 1.0);
 
+        self.drive_on = drive > 1e-4;
+
         // One seed stream drives every per-unit deviation, each side independently.
         for side in 0..2 {
             let mut h = s.seed ^ (side as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
             let (r1, r2, r3) = (rand01(&mut h), rand01(&mut h), rand01(&mut h));
 
             let t = &mut self.trans[side];
-            t.on = drive > 1e-4;
             // 4 Hz +-20%: how much of the low end the core actually sees.
             let corner = 4.0 * (0.8 + 0.4 * r1);
             t.alpha = (-TAU * corner / self.sr).exp();
@@ -496,6 +506,12 @@ impl Console {
     pub fn process_sc(&mut self, mode: Mode, l: &mut [f32], r: &mut [f32], feed: BusFeed) {
         let bleed = feed.bleed.clamp(0.0, 1.0);
         let sc = feed.sc;
+        self.clean = feed.clean;
+        let on = self.drive_on && !feed.clean;
+        for t in &mut self.trans {
+            t.on = on;
+        }
+        let ct_gain = if feed.clean { 0.0 } else { self.ct_gain };
         match mode {
             Mode::Channel => {
                 if r.is_empty() {
@@ -515,7 +531,7 @@ impl Console {
                 }
             }
             Mode::Bus => {
-                self.update_load(feed.load.clamp(0.0, 1.0), sc, l.len());
+                self.update_load(feed.load.clamp(0.0, 1.0), sc, feed.sc_load, l.len());
                 let knee = KNEE * 2.0 * limit(self.a_cur) / 3.0;
                 if l.iter().chain(r.iter()).any(|x| x.abs() > knee) {
                     self.clipped = true;
@@ -541,8 +557,8 @@ impl Console {
                         }
                         _ => (dr, dl),
                     };
-                    let bl = self.ct[0].process(src_l) * self.ct_gain;
-                    let br = self.ct[1].process(src_r) * self.ct_gain;
+                    let bl = self.ct[0].process(src_l) * ct_gain;
+                    let br = self.ct[1].process(src_r) * ct_gain;
                     l[i] = self.bus_tail(dl + bl, 0);
                     r[i] = self.bus_tail(dr + br, 1);
                 }
@@ -553,19 +569,21 @@ impl Console {
     /// Power-supply sag: how hard the rest of the mix is pulling on the summing node. Block rate,
     /// asymmetric so it ducks fast and recovers slowly, and it never touches the audio directly --
     /// it moves the core drive, the bandwidth and the noise floor.
-    fn update_load(&mut self, amount: f32, sc: Option<(&[f32], &[f32])>, frames: usize) {
-        let target = match sc {
-            Some((sl, sr)) if amount > 0.0 && frames > 0 => {
-                let n = frames.min(sl.len()).min(sr.len());
-                let mut acc = 0.0f64;
-                for i in 0..n {
-                    acc += (sl[i] * sl[i] + sr[i] * sr[i]) as f64;
-                }
-                // -36 dBFS is an idle supply, 0 dBFS is a fully loaded one.
-                let db = 20.0 * ((acc / (2 * n) as f64).sqrt() as f32).max(1e-6).log10();
-                ((db + 36.0) / 36.0).clamp(0.0, 1.0)
-            }
-            _ => 0.0,
+    fn update_load(
+        &mut self,
+        amount: f32,
+        sc: Option<(&[f32], &[f32])>,
+        extra: Option<(&[f32], &[f32])>,
+        frames: usize,
+    ) {
+        let target = if amount > 0.0 && frames > 0 {
+            // Two buses pull on the same supply, so their powers add.
+            let p = mean_power(sc) + mean_power(extra);
+            // -36 dBFS is an idle supply, 0 dBFS is a fully loaded one.
+            let db = 10.0 * (p.max(1e-12) as f32).log10();
+            ((db + 36.0) / 36.0).clamp(0.0, 1.0)
+        } else {
+            0.0
         };
 
         let block = frames as f32 / self.sr;
@@ -594,11 +612,18 @@ impl Console {
     /// Seed EQ, blended with the previous one for a moment after a Random roll.
     fn eq_at(&mut self, side: usize, x: f32) -> f32 {
         let n = self.eq[side].process(x);
-        if self.xf >= 1.0 {
-            return n;
+        let y = if self.xf >= 1.0 {
+            n
+        } else {
+            let old = self.eq_old[side].process(x);
+            old + (n - old) * self.xf
+        };
+        // Filters keep running in clean mode so switching it off does not click.
+        if self.clean {
+            x
+        } else {
+            y
         }
-        let old = self.eq_old[side].process(x);
-        old + (n - old) * self.xf
     }
 
     fn bus_tail(&mut self, x: f32, side: usize) -> f32 {
@@ -607,7 +632,11 @@ impl Console {
         let y = self.bw[side].process(y);
         let w = self.noise[side].next();
         let pink = 0.7 * w + 0.7 * self.noise_lp[side].process(w);
-        y + pink * self.noise_amp * self.load
+        if self.clean {
+            x
+        } else {
+            y + pink * self.noise_amp * self.load
+        }
     }
 
     /// Test hook: nothing is stuck. 1e-5 is far above denormal range and far below anything
@@ -620,6 +649,16 @@ impl Console {
         self.trans.iter().all(|t| small(t.phi) && small(t.dc.x1) && small(t.dc.y1))
             && self.bw.iter().all(|b| small(b.z))
     }
+}
+
+fn mean_power(sc: Option<(&[f32], &[f32])>) -> f64 {
+    let Some((l, r)) = sc else { return 0.0 };
+    let n = l.len().min(r.len());
+    if n == 0 {
+        return 0.0;
+    }
+    let acc: f64 = l.iter().zip(r).map(|(a, b)| (a * a + b * b) as f64).sum();
+    acc / (2 * n) as f64
 }
 
 /// TMT-style tolerance EQ: a seed turns into a fixed, small, per-instance filter.
@@ -1109,6 +1148,47 @@ mod tests {
         c.process(Mode::Bus, &mut l, &mut r);
         assert!(c.take_clip(), "hot input not flagged");
         assert!(!c.take_clip(), "flag not cleared");
+    }
+
+    #[test]
+    fn clean_chain_nulls_through_the_whole_plugin() {
+        // Channel EQ -> encode -> bus decode with every extra on, then the same with Clean.
+        let run = |clean: bool| {
+            let mut ch = Console::new(SR);
+            let mut bus = Console::new(SR);
+            let s = Settings { summing: 1.0, drive: 0.7, channels: 16, seed: 42 };
+            ch.set(s);
+            bus.set(s);
+            ch.snap();
+            bus.snap();
+            let x = rng_audio(4800, 3);
+            let (mut l, mut r) = (x.clone(), x.clone());
+            let feed = BusFeed { clean, ..Default::default() };
+            ch.process_sc(Mode::Channel, &mut l, &mut r, feed);
+            bus.process_sc(Mode::Bus, &mut l, &mut r, feed);
+            l.iter().zip(&x).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max)
+        };
+        assert!(run(false) > 1e-3, "extras should colour the signal");
+        assert!(run(true) < 1e-6, "clean left a residue: {}", run(true));
+    }
+
+    #[test]
+    fn second_sidechain_adds_load() {
+        let sc = vec![0.3f32; 4800];
+        let run = |extra: bool| {
+            let mut c = Console::new(SR);
+            c.set(Settings { summing: 0.35, drive: 0.7, channels: 16, seed: 5 });
+            c.snap();
+            let feed = BusFeed {
+                load: 1.0,
+                sc: Some((&sc, &sc)),
+                sc_load: extra.then_some((&sc[..], &sc[..])),
+                ..Default::default()
+            };
+            c.process_sc(Mode::Bus, &mut [0.0; 4800], &mut [0.0; 4800], feed);
+            c.load
+        };
+        assert!(run(true) > run(false), "second bus did not load the supply");
     }
 
     #[test]

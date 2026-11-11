@@ -3,9 +3,11 @@
 An insert-and-forget summing console. Put the plugin on every track, put another instance on the
 mix bus, set both to the same **Summing**, and turn **Random** until the mix settles.
 
-There is one idea here that no other console plugin has: **the amount of interaction grows with the
-number of tracks**, because the encoder and the decoder are an exact mathematical pair and only the
-sum of many channels breaks the symmetry.
+The core is a channel encoder and a bus decoder that are an exact mathematical pair (the idea
+Airwindows' PurestConsole uses, with a cubic pair instead of sin/asin). What this adds: **the
+interaction grows with the number of tracks**, the bus has real headroom (a soft clamp instead of
+a hard wall), the console reacts to how many channels it carries, and every instance is a slightly
+different unit.
 
 ---
 
@@ -13,8 +15,10 @@ sum of many channels breaks the symmetry.
 
 1. Insert **Console Sum** on every track or group. Leave **Mode** on `Channel`.
 2. Insert another instance on the mix bus. Set **Mode** to `Bus`.
-3. Set **Summing** to the same value on all of them. This matters — see below.
-4. Set **Channels** to roughly how many tracks feed that bus.
+3. **Summing** is linked between every instance in the session by default; the newest change
+   wins. Turn **Link Summing** off only if you want different values (it will sound wrong).
+4. **Channels** counts the live Channel instances for you (**Auto**). Turn Auto off, or use a
+   sub-bus, and set it by hand to roughly how many tracks feed that bus.
 5. Push **Random** once per track if you want every channel to sit slightly differently.
 
 That is the whole workflow. Everything else has a default that does nothing.
@@ -30,16 +34,20 @@ tiny tolerance EQ, a bandwidth rolloff and a noise floor on top, so one track is
 transparent, not bit-exact. Two tracks produce intermodulation; thirty-two
 produce a lot more.
 
-**Set it identically on the channel and bus instances.** A mismatch is not a subtle colour change;
-it is a different decode curve and it will sound wrong. There is no way for the plugin to check
-this for you — the instances do not talk to each other.
+**It must be identical on the channel and bus instances.** A mismatch is a different decode
+curve and it will sound wrong. **Link Summing** keeps the instances in one host process in step
+(only the value is shared, no audio, so no latency). The slider on an idle instance catches up
+when its window opens. Plugins loaded in a different process cannot see each other; there, match
+the value by hand.
 
 ### Drive (0–100 %)
 How hard the output transformer core is pushed, and how much the fan ports bleed between L and R.
 This is the only control that behaves differently between modes: the channel instance ignores it.
 
 ### Channels (1–48)
-How many tracks you are summing. This is not a counter — nothing reads the session. It sets three
+How many tracks you are summing. With **Auto** on, the bus uses the number of Channel instances
+alive in the session (all buses together); with no Channel instance, or Auto off, the knob is
+used. Set it by hand on sub-buses. It sets three
 things on the bus: the summing amplifier's bandwidth, the drive that many channels would put on the
 core, and the noise floor those channels would contribute. It is a character control. Set it to
 what your session actually looks like.
@@ -52,11 +60,22 @@ on each channel and they stop being carbon copies of each other.
 ### Mode
 `Channel` for track inserts, `Bus` for the mix bus. One plugin, two signal paths.
 
-### Output (−12 … +12 dB)
-Makeup. Use it to level-match when you A/B; the plugin does not match level for you.
+### Fader (−60 … +12 dB, Channel mode)
+Level *before* the encoder. The plugin sits before the DAW fader, so a moved DAW fader changes
+what the bus decodes. Leave the DAW fader at unity and mix with this one.
+
+### Output (−12 … +12 dB, Bus mode)
+Makeup after the decoder. Use it to level-match when you A/B; the plugin does not match level for
+you.
+
+### Clean
+Switches off everything except the cubic pair: tolerance EQ, crosstalk, transformer, bandwidth
+and noise. A channel and a bus instance both on Clean null to the last bit for one track, so you
+can check the claim yourself. It also silences the noise floor for stem bounces.
 
 ### Bleed / Load (Advanced, need a sidechain)
 Route another bus into the plugin's sidechain input and these two use it instead of guessing.
+A second sidechain input only adds to Load (two buses pull on the same supply).
 
 - **Bleed** crossfades the crosstalk source from this bus's own opposite channel (0 %) to the
   sidechain (100 %). At 0 % the channel and bus bleed into each other; at 100 % the routed bus does.
@@ -70,12 +89,13 @@ With nothing routed, both are completely inert and the buffers the host hands us
 
 ## Gain staging
 
-- The inserts are **pre-fader**. Keep track faders at unity, or the bus decodes the wrong curve.
+- The inserts are **pre-fader**. Keep DAW faders at unity and use the plugin's **Fader**.
 - At high Summing the bus input clamps softly above about −3.7 dBFS peak at 100 % (more headroom
   at lower settings). A hot 32-track sum can reach it; pull the channel levels down, not the bus.
 - On a Bus instance the **Clip** LED lights when the input reaches that clamp. Drive, Channels,
-  Bleed, Load and the 4K / 80 buttons only show in Bus mode; Channel mode needs none of them.
-- The 4K / 80 buttons set Drive and Channels only. Summing never changes behind your back.
+  Bleed, Load, Channels and the Light / Heavy buttons only show in Bus mode; Channel mode shows
+  Fader instead of Output.
+- The Light / Heavy buttons set Drive and Channels only. Summing never changes behind your back.
 
 ---
 
