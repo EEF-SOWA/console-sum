@@ -59,7 +59,7 @@ fn pct_arc() -> Arc<dyn Fn(f32) -> String + Send + Sync> {
 impl Default for ConsoleSumParams {
     fn default() -> Self {
         Self {
-            editor_state: EguiState::from_size(420, 260),
+            editor_state: EguiState::from_size(420, 330),
             summing: FloatParam::new("Summing", 0.35, FloatRange::Linear { min: 0.0, max: 1.0 })
                 // DSP quantizes to 1/32 so channel and bus agree; show the same steps.
                 .with_step_size(1.0 / 32.0)
