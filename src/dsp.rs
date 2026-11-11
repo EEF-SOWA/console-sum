@@ -11,17 +11,29 @@ use crate::hysteresis::Hysteresis;
 
 /// Level scale into the cubic. Keeps a normal mix inside the decode's monotonic region.
 const S: f32 = 0.5;
-/// Soft clamp starts at this fraction of the decode limit.
+/// The decode leaves the exact inverse at this fraction of the cubic's turning point.
 const KNEE: f32 = 0.9;
 /// L/R bleed at Drive 0 and Drive 1, dB. A fan port bleeds more the harder the console is pushed.
 const CT_DB_MIN: f32 = -74.0;
 const CT_DB_MAX: f32 = -60.0;
+/// Core field and noise rise by up to this factor at full supply sag (x2 = +6 dB of drive).
+const LOAD_SPAN: f32 = 1.0;
+/// Pre-emphasis shelves: encode this much less below/above the corners.
+const EMPH_DB: f32 = -6.0;
+const EMPH_LO_HZ: f32 = 120.0;
+const EMPH_HI_HZ: f32 = 5000.0;
+/// Control-rate period for the supply-sag detector, in samples.
+const CTRL: u32 = 32;
 /// Time constant for knob and seed changes. Short enough not to smear, long enough not to click.
 const SMOOTH_SECONDS: f32 = 0.02;
 /// Tolerance-EQ crossfade after a Random roll.
 const XFADE_SECONDS: f32 = 0.03;
-/// Flux scale that puts 50 Hz at 0 dBFS around the saturation knee.
-const FLUX_SCALE: f32 = 12.0;
+/// Flux scale at default Drive and 16 channels, measured: a 50 Hz tone at -18 dBFS (0 VU) gives a
+/// third harmonic near -60 dB, 1 kHz near -85 dB. Real consoles are that clean at nominal level;
+/// the colour comes with level and Drive.
+const FLUX_SCALE: f32 = 0.095;
+/// Drive knob span around the default (0.3), in dB of core field: Drive 1 is +30 dB, Drive 0 -13.
+const DRIVE_DB_PER_UNIT: f32 = 30.0 / 0.7;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
@@ -79,18 +91,6 @@ fn encode(x: f32, a: f32) -> f32 {
     u - a * u * u * u
 }
 
-fn soft_clamp(y: f32, a: f32) -> f32 {
-    // 2L/3 is where the cubic turns around; past it there is no unique inverse any more.
-    let lim = 2.0 * limit(a) / 3.0;
-    let knee = KNEE * lim;
-    let ay = y.abs();
-    if ay <= knee {
-        y
-    } else {
-        (knee + (lim - knee) * ((ay - knee) / (lim - knee)).tanh()).copysign(y)
-    }
-}
-
 /// `f^-1` by Newton. Starts at the cubic-tail guess `y + a*y^3`, which is already within a few
 /// percent, then converges quadratically. Six steps clears f32 even near the monotonic boundary;
 /// clamping every step means no input can make it diverge.
@@ -108,8 +108,22 @@ fn inv_cubic(y: f32, a: f32) -> f32 {
     x
 }
 
+/// Exact `f^-1` up to the knee. Past it the inverse would steepen toward infinity at the cubic's
+/// turning point, so it continues with the knee's own slope and eases into the monotonic limit.
+/// Overload then sounds like a soft limiter instead of a sudden splatter.
 fn decode(y: f32, a: f32) -> f32 {
-    inv_cubic(soft_clamp(y, a), a) / S
+    let lim = limit(a);
+    let yk = KNEE * 2.0 * lim / 3.0;
+    let ay = y.abs();
+    let x = if ay <= yk {
+        inv_cubic(ay, a)
+    } else {
+        let xk = inv_cubic(yk, a);
+        let slope = 1.0 / (1.0 - 3.0 * a * xk * xk);
+        let room = lim - xk;
+        xk + room * (slope * (ay - yk) / room).tanh()
+    };
+    x.copysign(y) / S
 }
 
 // ---------------------------------------------------------------- primitives
@@ -176,6 +190,86 @@ impl Biquad {
     }
 }
 
+/// One f64 biquad section. The emphasis shelves sit at 120 Hz, where f32 poles round enough to
+/// leave a -86 dB residue after the inverse; f64 keeps the pair at f32 output precision.
+#[derive(Clone, Copy, Default)]
+struct Sos {
+    b: [f64; 3],
+    a: [f64; 2],
+    z: [f64; 2],
+}
+
+impl Sos {
+    /// RBJ shelf, slope 1. Shelves are minimum phase at any gain, so `inverse` is stable.
+    fn shelf(sr: f32, fc: f32, gain_db: f32, high: bool) -> Self {
+        let amp = 10f64.powf(gain_db as f64 / 40.0);
+        let w0 = std::f64::consts::TAU * (fc as f64 / sr as f64).clamp(1.0 / 2048.0, 0.45);
+        let (sn, cs) = w0.sin_cos();
+        let k = amp.sqrt() * sn * 2f64.sqrt();
+        let (ap, am) = (amp + 1.0, amp - 1.0);
+        let s = if high { -1.0 } else { 1.0 };
+        let a0 = ap + s * am * cs + k;
+        Self {
+            b: [
+                amp * (ap - s * am * cs + k) / a0,
+                s * 2.0 * amp * (am - s * ap * cs) / a0,
+                amp * (ap - s * am * cs - k) / a0,
+            ],
+            a: [-s * 2.0 * (am + s * ap * cs) / a0, (ap + s * am * cs - k) / a0],
+            z: [0.0; 2],
+        }
+    }
+
+    /// The exact inverse filter: numerator and denominator swapped.
+    fn inverse(&self) -> Self {
+        let b0 = self.b[0];
+        Self {
+            b: [1.0 / b0, self.a[0] / b0, self.a[1] / b0],
+            a: [self.b[1] / b0, self.b[2] / b0],
+            z: [0.0; 2],
+        }
+    }
+
+    fn process(&mut self, x: f64) -> f64 {
+        let y = self.b[0] * x + self.z[0];
+        self.z[0] = self.b[1] * x - self.a[0] * y + self.z[1];
+        self.z[1] = self.b[2] * x - self.a[1] * y;
+        // Same denormal guard as the f32 filters.
+        for z in &mut self.z {
+            if z.abs() < 1e-30 {
+                *z = 0.0;
+            }
+        }
+        y
+    }
+}
+
+/// Pre-emphasis around the cubic pair: the channel encodes less low end and less top, the bus
+/// restores them exactly after decoding. One channel still cancels; summed channels intermodulate
+/// less where it hurts -- kick and bass modulating the whole mix, and top-end products folding
+/// back below Nyquist.
+#[derive(Clone, Copy, Default)]
+struct Emphasis {
+    lo: Sos,
+    hi: Sos,
+}
+
+impl Emphasis {
+    fn new(sr: f32, decode: bool) -> Self {
+        let lo = Sos::shelf(sr, EMPH_LO_HZ, EMPH_DB, false);
+        let hi = Sos::shelf(sr, EMPH_HI_HZ, EMPH_DB, true);
+        if decode {
+            Self { lo: lo.inverse(), hi: hi.inverse() }
+        } else {
+            Self { lo, hi }
+        }
+    }
+
+    fn process(&mut self, x: f32) -> f32 {
+        self.hi.process(self.lo.process(x as f64)) as f32
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct OnePole {
     a: f32,
@@ -185,6 +279,20 @@ struct OnePole {
 impl OnePole {
     fn coef(fc: f32, sr: f32) -> f32 {
         1.0 - (-TAU * fc / sr).exp()
+    }
+
+    /// Coefficient whose magnitude matches the analog one-pole at 20 kHz (or 0.45 sr), so the
+    /// top end is the same at every sample rate even for a corner above Nyquist.
+    fn matched(fc: f32, sr: f32) -> f32 {
+        let fm = 20000f32.min(0.45 * sr) as f64;
+        let t2 = 1.0 / (1.0 + (fm / fc as f64).powi(2));
+        if t2 > 1.0 - 1e-12 {
+            return 1.0;
+        }
+        let c = (std::f64::consts::TAU * fm / sr as f64).cos();
+        let p = 1.0 - t2 * c;
+        let b = (p - (p * p - (1.0 - t2) * (1.0 - t2)).sqrt()) / (1.0 - t2);
+        (1.0 - b) as f32
     }
 
     fn process(&mut self, x: f32) -> f32 {
@@ -208,7 +316,7 @@ impl Default for DcBlock {
 
 impl DcBlock {
     fn process(&mut self, x: f32) -> f32 {
-        // 15 Hz: the flux integrator's own 4 Hz decay would otherwise survive as a long DC tail.
+        // 5 Hz: takes out the flux integrator's 4 Hz leak and stays -0.1 dB at 32 Hz.
         let y = x - self.x1 + self.r * self.y1;
         self.x1 = flush(x);
         self.y1 = flush(y);
@@ -269,8 +377,11 @@ struct Transformer {
     alpha: f32,
     g_tgt: f32,
     g_cur: f32,
-    bias_tgt: f32,
-    bias_cur: f32,
+    /// Even-order asymmetry of the core, per unit. A standing bias field would do this too, but
+    /// the hysteresis model then distorts signals smaller than the bias heavily (-23 dBc at a
+    /// field of 0.001), so the asymmetry goes in as a term that vanishes for small signals.
+    even_tgt: f32,
+    even_cur: f32,
     /// False until the differentiator has been primed to the core's standing output.
     primed: bool,
 }
@@ -286,8 +397,8 @@ impl Default for Transformer {
             alpha: 0.0,
             g_tgt: 1.0,
             g_cur: 1.0,
-            bias_tgt: 0.0,
-            bias_cur: 0.0,
+            even_tgt: 0.0,
+            even_cur: 0.0,
             primed: false,
         }
     }
@@ -304,13 +415,15 @@ impl Transformer {
             return x;
         }
         self.g_cur += sm * (self.g_tgt - self.g_cur);
-        self.bias_cur += sm * (self.bias_tgt - self.bias_cur);
+        self.even_cur += sm * (self.even_tgt - self.even_cur);
 
         // Loading pushes the core harder; the same factor comes back out of the differentiator,
         // so the level holds while the distortion does not.
         let g = self.g_cur * load;
         self.phi = flush(self.alpha * self.phi + x);
-        let h = self.phi * g + self.bias_cur;
+        let h = self.phi * g;
+        // h^2 for small fields (H2 grows with level), |h| for large ones, so it never flips sign.
+        let h = h + self.even_cur * h * h / (1.0 + h.abs());
         if !self.primed {
             // The core sits at its standing output the moment it is enabled; without this the
             // first sample differentiates against zero and thumps.
@@ -327,7 +440,7 @@ impl Transformer {
 
     fn snap(&mut self) {
         self.g_cur = self.g_tgt;
-        self.bias_cur = self.bias_tgt;
+        self.even_cur = self.even_tgt;
         self.primed = false;
     }
 }
@@ -343,8 +456,12 @@ pub struct Console {
     sm: f32,
     /// (seed, sample rate) the tolerance EQ was built for.
     eq_key: (u64, f32),
-    eq: [Biquad; 2],
-    eq_old: [Biquad; 2],
+    eq: [Tolerance; 2],
+    eq_old: [Tolerance; 2],
+    /// Channel pre-emphasis and bus de-emphasis. Always on, Clean included: Clean is per
+    /// instance, and the pair only cancels if both ends filter.
+    emph: [Emphasis; 2],
+    deemph: [Emphasis; 2],
     xf: f32,
     xf_step: f32,
     ct: [Crosstalk; 2],
@@ -358,7 +475,14 @@ pub struct Console {
     fc_base: f32,
     /// Smoothed sidechain level, 0..1 in dB below full scale.
     load_env: f32,
-    /// 1.0 unloaded, up to 1.35 at full load.
+    /// Sidechain mean-square, tracked per sample so the result never depends on the host block.
+    load_ms: f32,
+    load_ms_a: f32,
+    /// Samples since the last control-rate update.
+    ctrl: u32,
+    /// Load knob for the current block.
+    load_amount: f32,
+    /// 1.0 unloaded, up to 1 + LOAD_SPAN at full load.
     load: f32,
     /// Drive is above zero; the transformer also needs `!clean` to run.
     drive_on: bool,
@@ -376,8 +500,10 @@ impl Console {
             a_cur: 0.05,
             sm: 1.0,
             eq_key: (u64::MAX, 0.0),
-            eq: [Biquad::default(); 2],
-            eq_old: [Biquad::default(); 2],
+            eq: [Tolerance::default(); 2],
+            eq_old: [Tolerance::default(); 2],
+            emph: [Emphasis::default(); 2],
+            deemph: [Emphasis::default(); 2],
             xf: 1.0,
             xf_step: 1.0,
             ct: [Crosstalk::default(); 2],
@@ -389,6 +515,10 @@ impl Console {
             ct_gain: 0.0,
             fc_base: 22000.0,
             load_env: 0.0,
+            load_ms: 0.0,
+            load_ms_a: 0.0,
+            ctrl: 0,
+            load_amount: 0.0,
             load: 1.0,
             clipped: false,
             drive_on: false,
@@ -409,6 +539,9 @@ impl Console {
         self.sr = sr.max(8000.0);
         self.sm = 1.0 - (-1.0 / (SMOOTH_SECONDS * self.sr)).exp();
         self.xf_step = 1.0 / (XFADE_SECONDS * self.sr);
+        self.load_ms_a = OnePole::coef(1.0 / (TAU * 0.01), self.sr);
+        self.emph = [Emphasis::new(self.sr, false); 2];
+        self.deemph = [Emphasis::new(self.sr, true); 2];
         self.eq_key = (u64::MAX, 0.0);
         let s = self.settings;
         self.set(s);
@@ -436,31 +569,33 @@ impl Console {
             // 4 Hz +-20%: how much of the low end the core actually sees.
             let corner = 4.0 * (0.8 + 0.4 * r1);
             t.alpha = (-TAU * corner / self.sr).exp();
-            t.dc.r = (-TAU * 15.0 / self.sr).exp();
+            t.dc.r = (-TAU * 5.0 / self.sr).exp();
             // sqrt(N) on the drive: more channels loaded on the virtual earth, more V-Gain.
+            // Normalized so 16 channels is the reference.
             t.g_tgt = FLUX_SCALE
                 * (1.0 - t.alpha)
-                * (1.0 + 6.0 * drive)
-                * (1.0 + 0.35 * n.sqrt());
-            // A small standing field: real cores are never perfectly symmetric, and the offset is
-            // what turns a symmetric signal into even-order harmonics.
-            t.bias_tgt = (r2 - 0.5) * 0.24;
+                * 10f32.powf((drive - 0.3) * DRIVE_DB_PER_UNIT / 20.0)
+                * (1.0 + 0.35 * n.sqrt())
+                / 2.4;
+            // Real cores are never perfectly symmetric; sign and size differ per unit. At |1|, H2 sits
+            // ~10 dB under H3 at nominal level and ~15 dB under it fully driven. |even| <= 1 keeps
+            // the field from ever changing sign.
+            t.even_tgt = (r2 - 0.5) * 2.0;
 
             self.ct[side].lp.a = OnePole::coef(3000.0 * (0.85 + 0.3 * r3), self.sr);
             self.ct[side].delay_len = ((0.00010 + 0.00010 * r1) * self.sr).round() as usize;
             self.noise_lp[side].a = OnePole::coef(1000.0 + 1000.0 * r2, self.sr);
         }
 
-        let fc = (22000.0 - 120.0 * (n - 1.0)).max(8000.0);
-        self.fc_base = fc;
-        let bw_a = OnePole::coef(fc, self.sr);
-        for b in &mut self.bw {
-            b.a = bw_a;
-        }
+        // Closed-loop bandwidth of the summing amp falls as channels load the virtual earth:
+        // ~100 kHz at 16 channels (-0.2 dB at 20 kHz), ~43 kHz at 48.
+        self.fc_base = 300_000.0 / (1.0 + n / 8.0);
+        self.update_bw();
 
         self.ct_gain = 10f32.powf((CT_DB_MIN + (CT_DB_MAX - CT_DB_MIN) * drive) / 20.0);
 
-        // -108 dBFS per channel is inaudible alone; 32 channels sum to about -93.
+        // Measured RMS: about -120 dBFS for one channel, -108 for 16 -- a real desk's bus noise
+        // with +4 dBu at -18 dBFS.
         self.noise_amp = 10f32.powf((-108.0 + 10.0 * n.log10()) / 20.0);
 
         if self.eq_key != (s.seed, self.sr) {
@@ -470,9 +605,9 @@ impl Console {
             // Crossfade instead of swapping coefficients, which would click.
             self.eq_old = self.eq;
             self.eq = [
-                tolerance_eq(seed, sr),
+                Tolerance::new(seed, sr),
                 // One more splitmix step so L and R differ like two adjacent console channels.
-                tolerance_eq(seed ^ 0x9E37_79B9_7F4A_7C15, sr),
+                Tolerance::new(seed ^ 0x9E37_79B9_7F4A_7C15, sr),
             ];
             self.xf = 0.0;
             for (i, r) in self.noise.iter_mut().enumerate() {
@@ -518,7 +653,7 @@ impl Console {
                     for x in l.iter_mut() {
                         let a = self.tick();
                         let y = self.eq_at(0, *x);
-                        *x = encode(y, a);
+                        *x = encode(self.emph[0].process(y), a);
                     }
                     return;
                 }
@@ -526,28 +661,40 @@ impl Console {
                 for i in 0..n {
                     let a = self.tick();
                     let (xl, xr) = (l[i], r[i]);
-                    l[i] = encode(self.eq_at(0, xl), a);
-                    r[i] = encode(self.eq_at(1, xr), a);
+                    let (yl, yr) = (self.eq_at(0, xl), self.eq_at(1, xr));
+                    l[i] = encode(self.emph[0].process(yl), a);
+                    r[i] = encode(self.emph[1].process(yr), a);
                 }
             }
             Mode::Bus => {
-                self.update_load(feed.load.clamp(0.0, 1.0), sc, feed.sc_load, l.len());
+                self.load_amount = feed.load.clamp(0.0, 1.0);
+                let power = |i: usize| -> f32 {
+                    let p = |s: Option<(&[f32], &[f32])>| {
+                        s.and_then(|(a, b)| Some((*a.get(i)?, *b.get(i)?)))
+                            .map_or(0.0, |(a, b)| 0.5 * (a * a + b * b))
+                    };
+                    p(sc) + p(feed.sc_load)
+                };
+                let loading = self.load_amount > 0.0;
                 let knee = KNEE * 2.0 * limit(self.a_cur) / 3.0;
                 if l.iter().chain(r.iter()).any(|x| x.abs() > knee) {
                     self.clipped = true;
                 }
                 if r.is_empty() {
-                    for x in l.iter_mut() {
+                    for (i, x) in l.iter_mut().enumerate() {
                         let a = self.tick();
-                        *x = self.bus_tail(decode(*x, a), 0);
+                        self.load_tick(if loading { power(i) } else { 0.0 });
+                        let d = self.deemph[0].process(decode(*x, a));
+                        *x = self.bus_tail(d, 0);
                     }
                     return;
                 }
                 let n = l.len().min(r.len());
                 for i in 0..n {
                     let a = self.tick();
-                    let dl = decode(l[i], a);
-                    let dr = decode(r[i], a);
+                    self.load_tick(if loading { power(i) } else { 0.0 });
+                    let dl = self.deemph[0].process(decode(l[i], a));
+                    let dr = self.deemph[1].process(decode(r[i], a));
                     // Each side bleeds from the *opposite* side of the source, which is the
                     // sidechain when one is routed and this bus's other channel otherwise.
                     let (src_l, src_r) = match sc {
@@ -566,35 +713,35 @@ impl Console {
         }
     }
 
-    /// Power-supply sag: how hard the rest of the mix is pulling on the summing node. Block rate,
-    /// asymmetric so it ducks fast and recovers slowly, and it never touches the audio directly --
-    /// it moves the core drive, the bandwidth and the noise floor.
-    fn update_load(
-        &mut self,
-        amount: f32,
-        sc: Option<(&[f32], &[f32])>,
-        extra: Option<(&[f32], &[f32])>,
-        frames: usize,
-    ) {
-        let target = if amount > 0.0 && frames > 0 {
-            // Two buses pull on the same supply, so their powers add.
-            let p = mean_power(sc) + mean_power(extra);
+    /// Power-supply sag: how hard the rest of the mix is pulling on the summing node. The level is
+    /// tracked every sample and acted on every `CTRL` samples, asymmetric so it ducks fast and
+    /// recovers slowly. It never touches the audio directly -- it moves the core drive, the
+    /// bandwidth and the noise floor.
+    fn load_tick(&mut self, power: f32) {
+        self.load_ms = flush(self.load_ms + self.load_ms_a * (power - self.load_ms));
+        self.ctrl += 1;
+        if self.ctrl < CTRL {
+            return;
+        }
+        self.ctrl = 0;
+        let target = if self.load_amount > 0.0 {
             // -36 dBFS is an idle supply, 0 dBFS is a fully loaded one.
-            let db = 10.0 * (p.max(1e-12) as f32).log10();
+            let db = 10.0 * self.load_ms.max(1e-12).log10();
             ((db + 36.0) / 36.0).clamp(0.0, 1.0)
         } else {
             0.0
         };
-
-        let block = frames as f32 / self.sr;
         let tau = if target > self.load_env { 0.01 } else { 0.2 };
-        let coef = if block > 0.0 { 1.0 - (-block / tau).exp() } else { 0.0 };
+        let coef = 1.0 - (-(CTRL as f32) / (tau * self.sr)).exp();
         self.load_env = flush(self.load_env + coef * (target - self.load_env));
-        self.load = 1.0 + 0.35 * amount * self.load_env;
-
+        self.load = 1.0 + LOAD_SPAN * self.load_amount * self.load_env;
         // Always rewritten, including back to the base: turning Load off has to restore the
         // unloaded bandwidth rather than leave the last sag in place.
-        let a = OnePole::coef(self.fc_base / self.load.sqrt(), self.sr);
+        self.update_bw();
+    }
+
+    fn update_bw(&mut self) {
+        let a = OnePole::matched(self.fc_base / self.load.sqrt(), self.sr);
         for b in &mut self.bw {
             b.a = a;
         }
@@ -630,7 +777,8 @@ impl Console {
         let sm = self.sm;
         let y = self.trans[side].process(x, sm, self.load);
         let y = self.bw[side].process(y);
-        let w = self.noise[side].next();
+        // Centred: an offset here would sit after the DC blocker and reach the output.
+        let w = self.noise[side].next() - 0.5;
         let pink = 0.7 * w + 0.7 * self.noise_lp[side].process(w);
         if self.clean {
             x
@@ -651,26 +799,34 @@ impl Console {
     }
 }
 
-fn mean_power(sc: Option<(&[f32], &[f32])>) -> f64 {
-    let Some((l, r)) = sc else { return 0.0 };
-    let n = l.len().min(r.len());
-    if n == 0 {
-        return 0.0;
-    }
-    let acc: f64 = l.iter().zip(r).map(|(a, b)| (a * a + b * b) as f64).sum();
-    acc / (2 * n) as f64
+/// TMT-style channel tolerance: a seed turns into a fixed, small, per-instance deviation in the
+/// top end, the low end and the gain. Linear and before the encoder, so it never breaks the pair.
+#[derive(Clone, Copy, Default)]
+struct Tolerance {
+    hf: Biquad,
+    lf: Biquad,
+    gain: f32,
 }
 
-/// TMT-style tolerance EQ: a seed turns into a fixed, small, per-instance filter.
-fn tolerance_eq(seed: u64, sr: f32) -> Biquad {
-    let mut h = seed;
-    let r1 = rand01(&mut h);
-    let r2 = rand01(&mut h);
-    let r3 = rand01(&mut h);
-    let gain_db = (r1 - 0.5) * 0.8;
-    let fc = 8000.0 * (0.85 + 0.3 * r2);
-    let q = 0.5 + 0.3 * r3;
-    Biquad::peaking(sr, fc, q, gain_db)
+impl Tolerance {
+    fn new(seed: u64, sr: f32) -> Self {
+        let mut h = seed;
+        let r1 = rand01(&mut h);
+        let r2 = rand01(&mut h);
+        let r3 = rand01(&mut h);
+        // Drawn after the first three so existing seeds keep their top end.
+        let (r4, r5, r6) = (rand01(&mut h), rand01(&mut h), rand01(&mut h));
+        // +-0.2 dB: a well-matched desk, as bx_console measures (L/R within 0.1 dB).
+        let hf = Biquad::peaking(sr, 8000.0 * (0.85 + 0.3 * r2), 0.5 + 0.3 * r3, (r1 - 0.5) * 0.4);
+        // Coupling-cap spread: +-0.15 dB somewhere around 60-100 Hz.
+        let lf = Biquad::peaking(sr, 60.0 + 40.0 * r5, 0.7, (r4 - 0.5) * 0.3);
+        let gain = 10f32.powf((r6 - 0.5) * 0.2 / 20.0);
+        Self { hf, lf, gain }
+    }
+
+    fn process(&mut self, x: f32) -> f32 {
+        self.hf.process(self.lf.process(x)) * self.gain
+    }
 }
 
 // ---------------------------------------------------------------- tests
@@ -769,9 +925,10 @@ mod tests {
             l[i] = 32.0 * (TAU * 220.0 * t).sin(); // 32 full-scale tracks, perfectly aligned
         }
         c.process(Mode::Bus, &mut l, &mut []);
-        // Ceiling is L/S: the decode's monotonic boundary, not 0 dBFS. Only a perfectly aligned
-        // 32-track full-scale pile reaches it; a real console clips there too.
-        let ceiling = limit(0.35) / S + 0.01;
+        // The decode stops at L/S, its monotonic boundary. De-emphasis then gives back at most the
+        // 6 dB the channels took off, so the clipped edges can reach twice that -- still bounded.
+        // Only a perfectly aligned 32-track full-scale pile gets here; a real console clips too.
+        let ceiling = 2.0 * limit(0.35) / S + 0.01;
         for &x in &l {
             assert!(x.is_finite() && x.abs() <= ceiling, "bad sample {x}");
         }
@@ -894,31 +1051,33 @@ mod tests {
     /// exact single-channel null, which is the headline property -- so this is the documented
     /// bound instead. A 15 kHz tone at 0.9 (near 0 dBFS) is the worst case; at 0.5 it is 11 dB
     /// better, and a real mix has nothing like that energy up there.
+    /// Two loud top-end tracks: 2*13k + 15k = 41 kHz folds back to 7 kHz. Pre-emphasis encodes the
+    /// top 6 dB lower, so that product must stay well down.
     #[test]
-    fn foldback_bound() {
+    fn top_end_intermod_stays_down() {
         let n = 48000;
-        let fold_db = |amp: f32| {
-            let mut c = Console::new(SR);
-            // Drive off: this measures the encoder's own alias, not the core's.
-            c.set(Settings { summing: 0.35, drive: 0.0, channels: 32, seed: 4 });
-            c.snap();
-            let mut l: Vec<f32> = (0..n)
-                .map(|i| encode(amp * (TAU * 15_000.0 * i as f32 / SR).sin(), 0.35))
-                .collect();
-            c.process(Mode::Bus, &mut l, &mut []);
-            let settled = &l[9600..];
-            // 45 kHz, i.e. the 3rd harmonic, folds back to 3 kHz.
-            let fund = goertzel(settled, 15_000.0, SR);
-            let fold = goertzel(settled, 3000.0, SR);
-            20.0 * (fold / fund).log10()
-        };
-        let loud = fold_db(0.9);
-        let normal = fold_db(0.5);
-        assert!(loud < -34.0, "foldback at full scale: {loud} dB");
-        assert!(normal < -45.0, "foldback at -6 dBFS: {normal} dB");
+        let mut ch = Console::new(SR);
+        let mut bus = Console::new(SR);
+        let s = Settings { summing: 1.0, drive: 0.0, channels: 2, seed: 4 };
+        ch.set(s);
+        bus.set(s);
+        ch.snap();
+        bus.snap();
+        let tone = |f: f32| -> Vec<f32> { (0..n).map(|i| 0.5 * (TAU * f * i as f32 / SR).sin()).collect() };
+        let (mut a, mut b) = (tone(13_000.0), tone(15_000.0));
+        ch.process(Mode::Channel, &mut a, &mut []);
+        let mut ch2 = Console::new(SR);
+        ch2.set(s);
+        ch2.snap();
+        ch2.process(Mode::Channel, &mut b, &mut []);
+        let mut sum: Vec<f32> = a.iter().zip(&b).map(|(x, y)| x + y).collect();
+        bus.process(Mode::Bus, &mut sum, &mut []);
+        let settled = &sum[9600..];
+        let fold = 20.0 * (goertzel(settled, 7000.0, SR) / goertzel(settled, 15_000.0, SR)).log10();
+        eprintln!("7 kHz fold product: {fold:.1} dB");
+        assert!(fold < -40.0, "fold product {fold} dB");
     }
 
-    /// Offline render twice must land on the same samples, or a recall is not a recall.
     #[test]
     fn render_is_deterministic() {
         let n = 9600;
@@ -1022,7 +1181,9 @@ mod tests {
             .sqrt();
         let level = (idle.iter().map(|x| x * x).sum::<f32>() / n as f32).sqrt();
         let db = 20.0 * (diff / level).log10();
-        assert!(db > -40.0, "loading did nothing: {db} dB");
+        // The core is calibrated to console levels, so a full sag moves the output by tens of dB
+        // below the signal: subtle, not nothing.
+        assert!(db > -50.0, "loading did nothing: {db} dB");
 
         // Level must hold while the distortion moves: it is a supply sag, not a compressor.
         let lvl = 20.0 * ((loaded.iter().map(|x| x * x).sum::<f32>() / n as f32).sqrt() / level)
@@ -1041,12 +1202,12 @@ mod tests {
         });
         assert!(c.load > 1.0);
         c.process_sc(Mode::Bus, &mut [0.0; 4800], &mut [0.0; 4800], BusFeed::default());
-        let base = OnePole::coef(c.fc_base, SR);
+        let base = OnePole::matched(c.fc_base, SR);
         assert!((c.bw[0].a - base).abs() < 1e-6, "bandwidth not restored");
     }
 
-    /// Enabling the core must not thump. The standing bias is a step into the hysteresis
-    /// otherwise, and that step differentiates into a half-scale click.
+    /// Enabling the core must not thump: the core starts at its standing output, and any step
+    /// into the hysteresis would differentiate into a click.
     #[test]
     fn enabling_drive_is_silent() {
         let mut c = Console::new(SR);
@@ -1081,15 +1242,19 @@ mod tests {
             c.process(Mode::Bus, &mut l, &mut r);
             assert!(l.iter().chain(&r).all(|x| x.is_finite()), "non-finite at {sr}");
 
-            // A full second: the 15 Hz output blocker needs it to reach zero, not just to be quiet.
+            // A full second: the output blocker needs it to reach zero, not just to be quiet.
             let mut sl = vec![0.0f32; sr as usize];
             let mut sr_ = vec![0.0f32; sr as usize];
             c.process(Mode::Bus, &mut sl, &mut sr_);
             assert!(c.states_are_zero(), "state left decaying at {sr}");
-            // Skip the first half: the burst stops mid-cycle, so the step edge rings for a
-            // moment. What matters is that the tail is only the dither floor.
-            let tail = sl.len() / 2;
-            for &x in sl[tail..].iter().chain(&sr_[tail..]) {
+            // A core pushed to saturation at max Drive relaxes for about half a second, below
+            // -80 dBFS; after that only the noise floor (-93 dBFS at 32 channels) is left.
+            let half = sl.len() / 2;
+            for &x in sl[half..].iter().chain(&sr_[half..]) {
+                assert!(x.abs() < 1e-4, "core still ringing at {sr}: {x}");
+            }
+            let last = sl.len() * 3 / 4;
+            for &x in sl[last..].iter().chain(&sr_[last..]) {
                 assert!(x.abs() < 3e-5, "silence not silent at {sr}: {x}");
             }
         }
@@ -1112,6 +1277,11 @@ mod tests {
                 })
                 .collect();
             let mut r = l.clone();
+            // The real path: a channel instance encodes, the bus decodes.
+            let mut ch = Console::new(SR);
+            ch.set(Settings { summing, drive, channels: 16, seed });
+            ch.snap();
+            ch.process(Mode::Channel, &mut l, &mut r);
             c.process(Mode::Bus, &mut l, &mut r);
             let f = |v: &[f32], hz: f32| goertzel(&v[8000..], hz, SR);
             [
@@ -1124,8 +1294,8 @@ mod tests {
             ]
         };
         // [rms, peak, 90 Hz, 1 kHz, 5 kHz, 270 Hz]
-        const GOLDEN_A: [f32; 6] = [0.7967582, 2.9012156, 1.0344466, 0.29107213, 0.1972424, 0.17874004];
-        const GOLDEN_B: [f32; 6] = [0.7553623, 3.1585932, 0.9769176, 0.29312626, 0.19756347, 0.12876335];
+        const GOLDEN_A: [f32; 6] = [0.37512258, 0.7551137, 0.49959984, 0.15007499, 0.098751605, 0.001836976];
+        const GOLDEN_B: [f32; 6] = [0.38110048, 0.79398954, 0.5067228, 0.15169542, 0.10017783, 0.016151141];
         for (got, table) in [(run(0.35, 0.5, 3), GOLDEN_A), (run(0.7, 0.9, 11), GOLDEN_B)] {
             for (i, (g, w)) in got.iter().zip(&table).enumerate() {
                 let tol = (w.abs() * 0.02).max(1e-4);
@@ -1189,6 +1359,119 @@ mod tests {
             c.load
         };
         assert!(run(true) > run(false), "second bus did not load the supply");
+    }
+
+    #[test]
+    fn emphasis_pair_is_an_identity() {
+        for &sr in &[44100.0f32, 48000.0, 96000.0] {
+            let (mut e, mut d) = (Emphasis::new(sr, false), Emphasis::new(sr, true));
+            let x = rng_audio(4800, 5);
+            let err = x.iter().map(|&v| (d.process(e.process(v)) - v).abs()).fold(0.0f32, f32::max);
+            assert!(err < 1e-5, "sr {sr}: {err}");
+            // And it really is a shelf pair, not two flat filters.
+            let mut e = Emphasis::new(sr, false);
+            let lf: Vec<f32> = (0..sr as usize).map(|i| e.process((TAU * 30.0 * i as f32 / sr).sin())).collect();
+            let g = 20.0 * goertzel(&lf[(sr / 2.0) as usize..], 30.0, sr).log10();
+            assert!((g - EMPH_DB).abs() < 0.5, "low shelf {g} dB");
+        }
+    }
+
+    #[test]
+    fn decode_is_exact_below_the_knee_and_smooth_past_it() {
+        for &a in &[0.05f32, 0.2, 0.35] {
+            let lim = limit(a);
+            let yk = KNEE * 2.0 * lim / 3.0;
+            // Below the knee: the exact inverse.
+            let u = inv_cubic(0.99 * yk, a);
+            assert!((decode(encode(u / S, a), a) - u / S).abs() < 1e-5);
+            // At the knee: continuous value and slope.
+            let e = 1e-4;
+            let (lo, at, hi) = (decode(yk - e, a), decode(yk, a), decode(yk + e, a));
+            let (s1, s2) = ((at - lo) / e, (hi - at) / e);
+            assert!((s1 - s2).abs() < 0.02 * s1, "kink at the knee: {s1} vs {s2}");
+            // Far past it: bounded by the monotonic limit, never NaN.
+            for &y in &[1.0f32, 10.0, 1e6] {
+                let x = decode(y, a);
+                assert!(x.is_finite() && x <= lim / S + 1e-4, "y={y} x={x}");
+            }
+        }
+    }
+
+    #[test]
+    fn matched_pole_hits_the_analog_magnitude() {
+        for &sr in &[44100.0f32, 48000.0, 96000.0] {
+            let fc = 100_000.0;
+            let a = OnePole::matched(fc, sr);
+            let fm = 20000f32.min(0.45 * sr);
+            let w = TAU * fm / sr;
+            let b = 1.0 - a;
+            let mag = a / (1.0 - 2.0 * b * w.cos() + b * b).sqrt();
+            let want = 1.0 / (1.0 + (fm / fc).powi(2)).sqrt();
+            assert!((20.0 * (mag / want).log10()).abs() < 0.01, "sr {sr}: {mag} vs {want}");
+        }
+    }
+
+    #[test]
+    fn render_does_not_depend_on_the_host_block_size() {
+        let n = 9600;
+        let x = rng_audio(n, 21);
+        let sc: Vec<f32> = rng_audio(n, 22).iter().map(|v| v * 0.5).collect();
+        let render = |block: usize| {
+            let mut c = Console::new(SR);
+            c.set(Settings { summing: 0.6, drive: 0.7, channels: 24, seed: 3 });
+            c.snap();
+            let (mut l, mut r) = (x.clone(), x.clone());
+            for start in (0..n).step_by(block) {
+                let end = (start + block).min(n);
+                let feed = BusFeed {
+                    bleed: 0.5,
+                    load: 1.0,
+                    sc: Some((&sc[start..end], &sc[start..end])),
+                    ..Default::default()
+                };
+                c.set(Settings { summing: 0.6, drive: 0.7, channels: 24, seed: 3 });
+                c.process_sc(Mode::Bus, &mut l[start..end], &mut r[start..end], feed);
+            }
+            l
+        };
+        let one = render(1);
+        assert_eq!(one, render(64), "64-sample blocks differ");
+        assert_eq!(one, render(4096), "4096-sample blocks differ");
+    }
+
+    #[test]
+    fn noise_floor_has_no_dc() {
+        let mut c = Console::new(SR);
+        c.set(Settings { channels: 48, ..Settings::default() });
+        c.snap();
+        let (mut l, mut r) = (vec![0.0f32; 96000], vec![0.0f32; 96000]);
+        c.process(Mode::Bus, &mut l, &mut r);
+        let mean = l[48000..].iter().map(|&v| v as f64).sum::<f64>() / 48000.0;
+        assert!(mean.abs() < 1e-7, "DC {mean}");
+    }
+
+    #[test]
+    fn same_sound_at_every_sample_rate() {
+        // Gain and third harmonic of a 1 kHz bus tone, with the transformer on.
+        let measure = |sr: f32| {
+            let mut c = Console::new(sr);
+            c.set(Settings { summing: 0.35, drive: 0.7, channels: 16, seed: 1 });
+            c.snap();
+            let n = sr as usize;
+            let tone: Vec<f32> =
+                (0..n).map(|i| encode(0.25 * (TAU * 1000.0 * i as f32 / sr).sin(), c.a_cur)).collect();
+            let (mut l, mut r) = (tone.clone(), tone);
+            c.process(Mode::Bus, &mut l, &mut r);
+            let tail = &l[n / 2..];
+            let f1 = goertzel(tail, 1000.0, sr);
+            (20.0 * (f1 / 0.25).log10(), 20.0 * (goertzel(tail, 3000.0, sr) / f1).log10())
+        };
+        let (g48, h48) = measure(48000.0);
+        for sr in [44100.0f32, 96000.0] {
+            let (g, h) = measure(sr);
+            assert!((g - g48).abs() < 0.1, "gain at {sr}: {g} vs {g48}");
+            assert!((h - h48).abs() < 1.5, "H3 at {sr}: {h} vs {h48}");
+        }
     }
 
     #[test]

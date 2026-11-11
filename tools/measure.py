@@ -1,5 +1,5 @@
 # Offline measurement harness: renders console_sum and bx_console through the same host (pedalboard)
-# and writes comparable numbers. Run: uv run --with pedalboard --with numpy python -I tools/measure.py OUT_DIR
+# and writes comparable numbers. Run: uv run --with pedalboard --with numpy python -I tools/measure.py OUT_DIR [DUT...]
 import json
 import sys
 from pathlib import Path
@@ -177,10 +177,14 @@ def measure(dut, make):
 def main():
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
-    duts = [("console_sum", Ours(), lambda n: Ours(n))]
-    duts += [(m, Bx(m), (lambda m: lambda n: Bx(m, n))(m)) for m in BX_NEUTRAL]
+    duts = [("console_sum", Ours, Ours)]
+    duts += [(m, (lambda m: lambda n=1: Bx(m, n))(m), (lambda m: lambda n: Bx(m, n))(m))
+             for m in BX_NEUTRAL]
+    only = sys.argv[2:]  # optional DUT names, e.g. console_sum
     for name, dut, make in duts:
-        r = measure(dut, make)
+        if only and name not in only:
+            continue
+        r = measure(dut(), make)
         (out / f"{name.replace(' ', '_')}.json").write_text(json.dumps(r, indent=1))
         print(name, "done", flush=True)
 
