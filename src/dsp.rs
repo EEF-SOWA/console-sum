@@ -594,8 +594,8 @@ impl Console {
 
         self.ct_gain = 10f32.powf((CT_DB_MIN + (CT_DB_MAX - CT_DB_MIN) * drive) / 20.0);
 
-        // Measured RMS: about -120 dBFS for one channel, -108 for 16 -- a real desk's bus noise
-        // with +4 dBu at -18 dBFS.
+        // Measured RMS: about -120 dBFS for one channel, -108 for 16. Design target: a quiet bus
+        // with +4 dBu at -18 dBFS, well under bx_console's default V-Gain (-90 to -100).
         self.noise_amp = 10f32.powf((-108.0 + 10.0 * n.log10()) / 20.0);
 
         if self.eq_key != (s.seed, self.sr) {
@@ -1374,6 +1374,33 @@ mod tests {
             let g = 20.0 * goertzel(&lf[(sr / 2.0) as usize..], 30.0, sr).log10();
             assert!((g - EMPH_DB).abs() < 0.5, "low shelf {g} dB");
         }
+    }
+
+    /// A loud 50 Hz track under a 1 kHz track: the cubic puts sidebands at 1 kHz +- 100 Hz, the
+    /// bass modulating everything else. The low shelf encodes the bass 6 dB lower, so less of it.
+    #[test]
+    fn bass_modulates_the_mix_less() {
+        let n = 48000;
+        let s = Settings { summing: 1.0, drive: 0.0, channels: 2, seed: 4 };
+        let track = |f: f32, amp: f32| -> Vec<f32> {
+            let mut ch = Console::new(SR);
+            ch.set(s);
+            ch.snap();
+            let mut x: Vec<f32> = (0..n).map(|i| amp * (TAU * f * i as f32 / SR).sin()).collect();
+            ch.process(Mode::Channel, &mut x, &mut []);
+            x
+        };
+        let (a, b) = (track(50.0, 0.5), track(1000.0, 0.1));
+        let mut sum: Vec<f32> = a.iter().zip(&b).map(|(x, y)| x + y).collect();
+        let mut bus = Console::new(SR);
+        bus.set(s);
+        bus.snap();
+        bus.process(Mode::Bus, &mut sum, &mut []);
+        let t = &sum[9600..];
+        let side = (goertzel(t, 900.0, SR).powi(2) + goertzel(t, 1100.0, SR).powi(2)).sqrt();
+        let db = 20.0 * (side / goertzel(t, 1000.0, SR)).log10();
+        eprintln!("1 kHz sidebands from 50 Hz: {db:.1} dB");
+        assert!(db < -40.0, "bass modulation {db} dB");
     }
 
     #[test]

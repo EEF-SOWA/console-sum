@@ -38,7 +38,9 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     measure.SR = sr
     n = len(stems)
-    renders = {"plain sum": sum(stems), "console_sum": measure.Ours(n).render(stems)}
+    # The bus is told how many channels it carries, as Auto would in a session.
+    ours = measure.Ours(n, channels_ch=float(min(n, 48)))
+    renders = {"plain sum": sum(stems), "console_sum": ours.render(stems)}
     for model in measure.BX_NEUTRAL:
         renders["bx_console " + model] = measure.Bx(model, n).render(stems)
 

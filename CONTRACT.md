@@ -1,6 +1,6 @@
 > **Historical.** This was the original split-of-work spec. The code has moved on: the transformer is a
 > Jiles-Atherton core (`src/hysteresis.rs`, not ADAA tanh), `inv_cubic` runs 6 steps, the DC blocker is
-> ~15 Hz, and `process_sc` takes a `BusFeed`. Trust `src/dsp.rs`.
+> ~5 Hz, there is a pre-emphasis pair around the cubic, and `process_sc` takes a `BusFeed`. Trust `src/dsp.rs`.
 
 # console-sum — interface contract (read-only, do not edit)
 

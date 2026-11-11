@@ -16,7 +16,9 @@ Tones use whole-hertz frequencies over the last half second, so the FFT bins are
 between tracks remain, because console_sum's noise is deterministic and additive.
 
 `baseline/` is the code before the recalibration (`55f6dba`), `after/` is after (`2fa89d5`).
-`SUMMARY.md` in each is `tools/summary.py` over the JSON files.
+`SUMMARY.md` in each is `tools/summary.py` over the JSON files. The bx files in `after/` are copied
+from `baseline/`, not re-rendered: bx did not change. The interaction metric's own floor is
+−107 dB (the `"1"` entry), so the N ≥ 2 values are well clear of it.
 
 ## What bx is, and is not, a reference for
 
@@ -32,6 +34,12 @@ It was not resolved, so bx is used only for:
 Its inter-track interaction is zero by design (each strip is independent, and the sum is linear).
 The numbers in its `interaction_db` column are its random noise, not interaction. console_sum's
 interaction is its own design, with no bx counterpart.
+
+## Where console_sum deliberately differs from bx
+
+At the default Drive (30 %) console_sum is about 50 dB less transparent than bx at 50 Hz
+(−59 dB vs below −100 dBc). That target comes from this project's own choice of a desk with some
+transformer at 0 VU, not from bx. At Drive 0 % it measures −113 dB, in line with bx.
 
 ## Pass criteria (console_sum, defaults, 16 channels)
 

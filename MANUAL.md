@@ -32,9 +32,9 @@ The amount. On a channel it bends the signal with `f(x) = x − a·x³`; on the 
 `f⁻¹` undoes it. Around the pair sits a pre-emphasis: the channel encodes 6 dB less below
 120 Hz and above 5 kHz, and the bus restores exactly that after decoding. One track through the
 plugin on **Clean** comes back within 10⁻⁶ (−120 dB). Two tracks intermodulate; sixteen do more.
-The emphasis keeps that interaction out of the places where it sounds bad: the kick modulating the
-whole mix, and top-end products folding back below Nyquist (−48 dB instead of −34 dB for two loud
-top-end tracks).
+The emphasis keeps that interaction out of the places where it sounds bad. Measured with Summing
+at 100 %: a loud 50 Hz track puts sidebands on a 1 kHz track at −44 dB instead of −32 dB, and two
+loud top-end tracks fold back a product at −48 dB instead of −34 dB.
 
 **It must be identical on the channel and bus instances.** A mismatch is a different decode
 curve and it will sound wrong. **Link Summing** keeps the instances in one host process in step
@@ -53,8 +53,9 @@ The channel instance ignores it. The core saturates on flux, so the low end goes
 | 70 % | −42 dB | −30 dB | −55 dB |
 | 100 % | −29 dB | −19 dB | −42 dB |
 
-The default is what a well-kept desk measures at 0 VU: inaudible on its own, there when you push
-it. Even harmonics sit 15–20 dB under the odd ones, and their size differs per unit.
+The default is a design target: low enough at 0 VU to stay out of the way on its own, there when
+you push it. For a nearly transparent bus like bx_console's (harmonics under −100 dBc), use
+Drive 0 %. Even harmonics sit 15–20 dB under the odd ones, and their size differs per unit.
 
 ### Channels (1–48)
 How many tracks you are summing. With **Auto** on, the bus uses the number of Channel instances
@@ -139,7 +140,8 @@ With nothing routed, both are completely inert and the buffers the host hands us
 | Two loud top-end tracks, folded product | −48 dB |
 | Crosstalk, Drive 0 → 1 | −74 dB → −60 dB |
 | Noise floor, 16 channels | −108.5 dBFS RMS (about −120 for one, −105 for 32) |
-| Output identical at any host block size and within 0.1 dB across 44.1–96 kHz | yes |
+| Output identical at any host block size (1 / 64 / 4096) | yes |
+| 1 kHz gain across 44.1 / 48 / 96 kHz (Drive 70 %), and H3 within 1.5 dB | within 0.1 dB |
 | Latency | 0 samples |
 | CPU, 32-channel bus instance | ~0.8 % of one core |
 
