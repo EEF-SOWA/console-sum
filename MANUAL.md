@@ -73,6 +73,8 @@ With nothing routed, both are completely inert and the buffers the host hands us
 - The inserts are **pre-fader**. Keep track faders at unity, or the bus decodes the wrong curve.
 - At high Summing the bus input clamps softly above about −3.7 dBFS peak at 100 % (more headroom
   at lower settings). A hot 32-track sum can reach it; pull the channel levels down, not the bus.
+- On a Bus instance the **Clip** LED lights when the input reaches that clamp. Drive, Channels,
+  Bleed, Load and the 4K / 80 buttons only show in Bus mode; Channel mode needs none of them.
 - The 4K / 80 buttons set Drive and Channels only. Summing never changes behind your back.
 
 ---

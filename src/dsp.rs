@@ -356,6 +356,8 @@ pub struct Console {
     load_env: f32,
     /// 1.0 unloaded, up to 1.35 at full load.
     load: f32,
+    /// Set when a bus input reached the soft clamp's knee; cleared by `take_clip`.
+    clipped: bool,
 }
 
 impl Console {
@@ -381,6 +383,7 @@ impl Console {
             fc_base: 22000.0,
             load_env: 0.0,
             load: 1.0,
+            clipped: false,
         };
         c.set_sample_rate(sample_rate);
         c
@@ -468,6 +471,11 @@ impl Console {
         }
     }
 
+    /// True if a bus input hit the soft clamp since the last call.
+    pub fn take_clip(&mut self) -> bool {
+        std::mem::take(&mut self.clipped)
+    }
+
     /// Jump every ramp to its target: used on construction and reset, not on user moves.
     fn snap(&mut self) {
         self.a_cur = self.a_tgt;
@@ -508,6 +516,10 @@ impl Console {
             }
             Mode::Bus => {
                 self.update_load(feed.load.clamp(0.0, 1.0), sc, l.len());
+                let knee = KNEE * 2.0 * limit(self.a_cur) / 3.0;
+                if l.iter().chain(r.iter()).any(|x| x.abs() > knee) {
+                    self.clipped = true;
+                }
                 if r.is_empty() {
                     for x in l.iter_mut() {
                         let a = self.tick();
@@ -1081,6 +1093,22 @@ mod tests {
                 assert!((g - w).abs() <= tol, "render changed at [{i}]: {got:?} vs {table:?}");
             }
         }
+    }
+
+    #[test]
+    fn clip_flag_follows_the_knee() {
+        let mut c = Console::new(SR);
+        c.set(Settings { summing: 1.0, ..Settings::default() });
+        c.snap();
+        let mut l = vec![0.3f32; 64];
+        let mut r = vec![0.3f32; 64];
+        c.process(Mode::Bus, &mut l, &mut r);
+        assert!(!c.take_clip(), "quiet input flagged");
+        let mut l = vec![0.9f32; 64];
+        let mut r = vec![0.0f32; 64];
+        c.process(Mode::Bus, &mut l, &mut r);
+        assert!(c.take_clip(), "hot input not flagged");
+        assert!(!c.take_clip(), "flag not cleared");
     }
 
     #[test]

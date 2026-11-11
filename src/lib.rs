@@ -2,6 +2,7 @@ mod dsp;
 mod editor;
 mod hysteresis;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use nih_plug::prelude::*;
@@ -83,11 +84,17 @@ impl Default for ConsoleSumParams {
 pub struct ConsoleSum {
     params: Arc<ConsoleSumParams>,
     dsp: Console,
+    /// Bus input reached the clamp; the editor reads and clears it.
+    clip: Arc<AtomicBool>,
 }
 
 impl Default for ConsoleSum {
     fn default() -> Self {
-        Self { params: Arc::new(ConsoleSumParams::default()), dsp: Console::new(48000.0) }
+        Self {
+            params: Arc::new(ConsoleSumParams::default()),
+            dsp: Console::new(48000.0),
+            clip: Arc::new(AtomicBool::new(false)),
+        }
     }
 }
 
@@ -123,7 +130,7 @@ impl Plugin for ConsoleSum {
     }
 
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
-        editor::create(self.params.clone())
+        editor::create(self.params.clone(), self.clip.clone())
     }
 
     fn initialize(
@@ -191,6 +198,10 @@ impl Plugin for ConsoleSum {
         } else {
             let (l, r) = slices.split_at_mut(1);
             self.dsp.process_sc(mode, l[0], r[0], feed);
+        }
+
+        if self.dsp.take_clip() {
+            self.clip.store(true, Ordering::Relaxed);
         }
 
         // Output trim last, so it also absorbs the level a preset changed.
