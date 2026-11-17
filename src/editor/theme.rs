@@ -43,7 +43,7 @@ pub const TEXT_MUTED: Color32 = Color32::from_rgb(156, 158, 160);
 /// Type scale. Nothing smaller than FS_CAPTION for interactive labels/values.
 pub const FS_CAPTION: f32 = 10.5;
 pub const FS_LABEL: f32 = 11.5;
-pub const FS_VALUE: f32 = 16.0;
+pub const FS_VALUE: f32 = 13.0;
 
 /// Smallest hit height for any control.
 pub const HIT: f32 = 32.0;

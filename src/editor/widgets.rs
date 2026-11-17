@@ -602,9 +602,9 @@ pub fn rotary_knob<P: Param>(
         (92.0_f32, 52.0_f32, 17.0_f32, 23.0_f32, 13.5_f32)
     };
     let (label_fs, val_fs, pill_w, pill_h) = if hero {
-        (theme::FS_LABEL + 1.0, theme::FS_VALUE, 108.0_f32, 24.0_f32)
+        (theme::FS_LABEL + 1.0, theme::FS_VALUE - 3.0, 108.0_f32, 24.0_f32)
     } else {
-        (theme::FS_CAPTION + 0.5, theme::FS_CAPTION, 72.0_f32, 19.0_f32)
+        (theme::FS_CAPTION + 0.5, theme::FS_CAPTION - 1.0, 72.0_f32, 19.0_f32)
     };
 
     let (cell, _) = ui.allocate_exact_size(vec2(cell_w, total_h), Sense::hover());
