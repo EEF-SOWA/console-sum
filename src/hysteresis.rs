@@ -5,11 +5,9 @@
 //! domain instead: the loop shape then does not depend on the sample rate, only on the field step.
 
 /// `coth(x) - 1/x`, the Langevin-like anhysteretic shape. Series near zero, exponential far out.
-fn langevin(x: f32) -> f32 {
+fn langevin(x: f64) -> f64 {
     let ax = x.abs();
-    // coth(x) - 1/x cancels catastrophically in f32 below |x| ~ 0.3, so the series carries the
-    // whole middle: x/3 - x^3/45 + 2x^5/945 is exact to f32 there.
-    if ax < 0.25 {
+    if ax < 0.1 {
         x / 3.0 + x * x * x * (-1.0 / 45.0 + x * x * (2.0 / 945.0))
     } else {
         let t = (-2.0 * ax).exp();
@@ -19,15 +17,15 @@ fn langevin(x: f32) -> f32 {
 
 #[derive(Clone, Copy)]
 pub struct Hysteresis {
-    ms: f32,
-    a: f32,
-    k: f32,
-    alpha: f32,
-    c: f32,
-    inv_norm: f32,
-    m: f32,
-    man_prev: f32,
-    h_prev: f32,
+    ms: f64,
+    a: f64,
+    k: f64,
+    alpha: f64,
+    c: f64,
+    inv_norm: f64,
+    m: f64,
+    man_prev: f64,
+    h_prev: f64,
 }
 
 impl Default for Hysteresis {
@@ -53,14 +51,14 @@ impl Hysteresis {
     /// `ms` saturation, `a` pinning width, `k` coercivity, `alpha` mean-field coupling,
     /// `c` reversibility. All in field units.
     pub fn set_params(&mut self, ms: f32, a: f32, k: f32, alpha: f32, c: f32) {
-        self.ms = ms.max(1e-3);
-        self.a = a.max(1e-3);
-        self.k = k.max(1e-4);
-        self.c = c.clamp(0.0, 0.9);
+        self.ms = (ms as f64).max(1e-3);
+        self.a = (a as f64).max(1e-3);
+        self.k = (k as f64).max(1e-4);
+        self.c = (c as f64).clamp(0.0, 0.9);
         // Initial susceptibility. alpha*chi has to stay below 1 or the mean field runs away.
         let chi = self.ms / (3.0 * self.a);
         // alpha*chi*c has to stay below 1 or the mean field runs away.
-        self.alpha = alpha.clamp(0.0, 0.9 / (chi * self.c.max(1e-3)));
+        self.alpha = (alpha as f64).clamp(0.0, 0.9 / (chi * self.c.max(1e-3)));
         // Divide out the small-signal slope so inserting the model does not change the gain.
         // Above the pinning rate M tracks mostly the reversible branch, so that is the slope to
         // normalize against; a slow sweep sees the steeper full loop, which is the point.
@@ -71,12 +69,13 @@ impl Hysteresis {
     /// The memoryless part of the curve at `h`, given the current state. Used to prime the
     /// differentiator so enabling the core does not start with a step from zero.
     pub fn value(&self, h: f32) -> f32 {
-        (h + self.m) * self.inv_norm
+        ((h as f64 + self.m) * self.inv_norm) as f32
     }
 
     /// Adopts `h` as the resting field without moving the magnetization: lets the caller start a
     /// signal path at a standing bias without the first sample looking like a step.
     pub fn prime(&mut self, h: f32) {
+        let h = h as f64;
         self.h_prev = h;
         self.man_prev = self.ms * langevin((h + self.alpha * self.m) / self.a);
     }
@@ -88,6 +87,7 @@ impl Hysteresis {
     }
 
     pub fn process(&mut self, h: f32) -> f32 {
+        let h = h as f64;
         let he = h + self.alpha * self.m;
         let man = self.ms * langevin(he / self.a);
         let d = man - self.m;
@@ -110,12 +110,12 @@ impl Hysteresis {
         self.man_prev = man;
         self.h_prev = h;
         self.m = self.m.clamp(-2.0 * self.ms, 2.0 * self.ms);
-        flush((h + self.m) * self.inv_norm)
+        flush((h + self.m) * self.inv_norm) as f32
     }
 }
 
-fn flush(x: f32) -> f32 {
-    if x.abs() < 1e-20 {
+fn flush(x: f64) -> f64 {
+    if x.abs() < 1e-30 {
         0.0
     } else {
         x

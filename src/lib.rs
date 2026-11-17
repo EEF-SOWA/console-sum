@@ -3,7 +3,7 @@ mod editor;
 mod hysteresis;
 mod link;
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use nih_plug::prelude::*;
@@ -62,7 +62,15 @@ pub struct ConsoleSumParams {
     pub auto_ch: BoolParam,
     /// Packed (stamp, step) of this instance's last Summing change; decides who wins on reload.
     #[persist = "link-state"]
-    link_state: Arc<AtomicU64>,
+    pub(crate) link_state: Arc<AtomicU64>,
+}
+
+/// RMS over every channel of a block, for the meters. A non-finite result reads as silence.
+fn block_rms(slices: &[&mut [f32]]) -> f32 {
+    let frames = slices.first().map_or(0, |ch| ch.len());
+    let ms: f64 = slices.iter().flat_map(|ch| ch.iter()).map(|&x| (x as f64) * (x as f64)).sum();
+    let rms = (ms / (frames * slices.len()) as f64).sqrt() as f32;
+    if rms.is_finite() { rms } else { 0.0 }
 }
 
 fn pct(v: f32) -> String {
@@ -73,16 +81,28 @@ fn pct_arc() -> Arc<dyn Fn(f32) -> String + Send + Sync> {
     Arc::new(pct)
 }
 
+type StringToValue = Arc<dyn Fn(&str) -> Option<f32> + Send + Sync>;
+
+fn pct_parse(s: &str) -> Option<f32> {
+    s.trim().trim_end_matches('%').trim().parse::<f32>().ok().map(|v| (v / 100.0).clamp(0.0, 1.0))
+}
+
+fn pct_parse_arc() -> StringToValue {
+    Arc::new(pct_parse)
+}
+
 impl Default for ConsoleSumParams {
     fn default() -> Self {
         Self {
-            editor_state: EguiState::from_size(420, 370),
+            editor_state: EguiState::from_size(384, 588),
             summing: FloatParam::new("Summing", 0.35, FloatRange::Linear { min: 0.0, max: 1.0 })
                 // DSP quantizes to 1/32 so channel and bus agree; show the same steps.
                 .with_step_size(1.0 / 32.0)
-                .with_value_to_string(pct_arc()),
+                .with_value_to_string(pct_arc())
+                .with_string_to_value(pct_parse_arc()),
             drive: FloatParam::new("Drive", 0.30, FloatRange::Linear { min: 0.0, max: 1.0 })
-                .with_value_to_string(pct_arc()),
+                .with_value_to_string(pct_arc())
+                .with_string_to_value(pct_parse_arc()),
             channels: IntParam::new("Channels", 16, IntRange::Linear { min: 1, max: 48 })
                 .with_unit(" ch"),
             seed: IntParam::new("Random", 0, IntRange::Linear { min: 0, max: 65535 }),
@@ -91,9 +111,11 @@ impl Default for ConsoleSumParams {
                 .with_unit(" dB")
                 .with_smoother(SmoothingStyle::Linear(20.0)),
             bleed: FloatParam::new("Bleed", 0.0, FloatRange::Linear { min: 0.0, max: 1.0 })
-                .with_value_to_string(pct_arc()),
+                .with_value_to_string(pct_arc())
+                .with_string_to_value(pct_parse_arc()),
             load_amt: FloatParam::new("Load", 0.0, FloatRange::Linear { min: 0.0, max: 1.0 })
-                .with_value_to_string(pct_arc()),
+                .with_value_to_string(pct_arc())
+                .with_string_to_value(pct_parse_arc()),
             clean: BoolParam::new("Clean", false),
             fader: FloatParam::new("Fader", 0.0, FloatRange::Linear { min: -60.0, max: 12.0 })
                 .with_unit(" dB")
@@ -105,11 +127,26 @@ impl Default for ConsoleSumParams {
     }
 }
 
+pub(crate) fn publish_summing(params: &ConsoleSumParams, step: u8) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |d| d.as_millis() as u64);
+    let packed = link::pack(now, step);
+    params.link_state.store(packed, Ordering::Relaxed);
+    SHARED.publish(packed);
+}
+
 pub struct ConsoleSum {
     params: Arc<ConsoleSumParams>,
     dsp: Console,
     /// Bus input reached the clamp; the editor reads and clears it.
     clip: Arc<AtomicBool>,
+    /// Highest bus input peak / clamp threshold (`f32` bits); the editor reads and clears it.
+    bus_peak: Arc<AtomicU32>,
+    /// Pre-encode channel RMS (`f32` bits) for the 0 VU meter.
+    channel_rms: Arc<AtomicU32>,
+    /// Post-decode bus RMS (`f32` bits) for the 0 VU meter.
+    bus_rms: Arc<AtomicU32>,
     /// This instance is counted in `SHARED.channels`.
     counted: bool,
     /// Own Summing step at the last block; `None` before the first one.
@@ -137,12 +174,7 @@ impl ConsoleSum {
                 let saved = state.load(Ordering::Relaxed);
                 SHARED.publish(if saved != 0 { saved } else { link::pack(1, own_step) });
             } else if Some(own_step) != self.last_step && Some(own_step) != SHARED.step() {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(1, |d| d.as_millis() as u64);
-                let packed = link::pack(now, own_step);
-                state.store(packed, Ordering::Relaxed);
-                SHARED.publish(packed);
+                publish_summing(&self.params, own_step);
             }
             if let Some(step) = SHARED.step() {
                 out = step as f32 / link::STEPS as f32;
@@ -172,6 +204,9 @@ impl Default for ConsoleSum {
             params: Arc::new(ConsoleSumParams::default()),
             dsp: Console::new(48000.0),
             clip: Arc::new(AtomicBool::new(false)),
+            bus_peak: Arc::new(AtomicU32::new(0)),
+            channel_rms: Arc::new(AtomicU32::new(0)),
+            bus_rms: Arc::new(AtomicU32::new(0)),
             counted: false,
             last_step: None,
         }
@@ -212,7 +247,13 @@ impl Plugin for ConsoleSum {
     }
 
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
-        editor::create(self.params.clone(), self.clip.clone())
+        editor::create(
+            self.params.clone(),
+            self.clip.clone(),
+            self.bus_peak.clone(),
+            self.channel_rms.clone(),
+            self.bus_rms.clone(),
+        )
     }
 
     fn initialize(
@@ -281,6 +322,8 @@ impl Plugin for ConsoleSum {
                     ch[i] *= g;
                 }
             }
+            // Pre-encoder RMS: what the console sees, after the fader.
+            self.channel_rms.store(block_rms(slices).to_bits(), Ordering::Relaxed);
         }
         if slices.len() == 1 {
             let empty: &mut [f32] = &mut [];
@@ -290,8 +333,20 @@ impl Plugin for ConsoleSum {
             self.dsp.process_sc(mode, l[0], r[0], feed);
         }
 
+        if mode == DspMode::Bus {
+            self.bus_rms.store(block_rms(slices).to_bits(), Ordering::Relaxed);
+        }
+
         if self.dsp.take_clip() {
             self.clip.store(true, Ordering::Relaxed);
+        }
+        if mode == DspMode::Bus {
+            let ratio = self.dsp.take_peak_ratio();
+            if ratio.is_finite() && ratio > 0.0 {
+                self.bus_peak.fetch_max(ratio.min(100.0).to_bits(), Ordering::Relaxed);
+            }
+        } else {
+            self.bus_peak.store(0, Ordering::Relaxed);
         }
 
         // Output trim only after the decoder: after the encoder it would break the pair.
@@ -307,19 +362,10 @@ impl Plugin for ConsoleSum {
     }
 }
 
-impl ClapPlugin for ConsoleSum {
-    const CLAP_ID: &'static str = "com.sungha.console-sum";
-    const CLAP_DESCRIPTION: Option<&'static str> = Some("Analog console summing");
-    const CLAP_MANUAL_URL: Option<&'static str> = None;
-    const CLAP_SUPPORT_URL: Option<&'static str> = None;
-    const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::AudioEffect, ClapFeature::Stereo];
-}
-
 impl Vst3Plugin for ConsoleSum {
     const VST3_CLASS_ID: [u8; 16] = *b"ConsoleSumSungha";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] =
         &[Vst3SubCategory::Fx, Vst3SubCategory::Stereo];
 }
 
-nih_export_clap!(ConsoleSum);
 nih_export_vst3!(ConsoleSum);

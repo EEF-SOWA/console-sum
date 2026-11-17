@@ -4,25 +4,24 @@ A summing console you insert and forget. The interaction grows with the number o
 the channel encoder and the bus decoder are an exact mathematical pair — one track cancels to the
 last bit, thirty-two do not.
 
-VST3 and CLAP, 0 samples latency, ~0.6 % of one core for a 32-channel bus.
+VST3 and standalone, 0 samples latency, ~1.5 % of one core for a 32-channel bus.
 
 See [MANUAL.md](MANUAL.md) for how to use it, what the controls do, and the measured limits.
 
 ## Build
 
 ```sh
-cargo test                      # 39 tests: null, IMD growth, hysteresis, loading, block-size
+cargo test                      # 55 tests: null, IMD growth, hysteresis, loading, block-size
                                 #   and sample-rate invariance, golden render
 cargo run --release --bin console_sum            # standalone, no DAW needed
 cargo run --release -p xtask -- bundle console_sum --release
-# -> target/bundled/console_sum.{vst3,clap,app}
+# -> target/bundled/console_sum.{vst3,app}
 ```
 
 Install (per-user, no admin):
 
 ```sh
 cp -R target/bundled/console_sum.vst3 ~/Library/Audio/Plug-Ins/VST3/
-cp -R target/bundled/console_sum.clap ~/Library/Audio/Plug-Ins/CLAP/
 ```
 
 Measure the DSP (ignored by default; prints gain, H2, H3, DC, aliasing):
@@ -40,12 +39,14 @@ Requires a stable Rust toolchain. `nih_plug` is pinned to a git revision.
 | `src/hysteresis.rs` | Jiles-Atherton core, field-domain integration |
 | `src/lib.rs` | Parameters, audio IO, process |
 | `src/link.rs` | Process-wide Summing / channel-count link between instances |
-| `src/editor.rs` | egui front panel |
+| `src/editor/` | egui front panel (`mod.rs`, `theme.rs`, `widgets.rs`) |
 | `MANUAL.md` | Product manual |
 | `tools/measure.py` | Offline measurement vs bx_console (pedalboard) and Waves NLS (`tools/auhost.swift`); `tools/render_abx.py` blind A/B set |
 | `docs/validation/` | Measurement evidence |
 
 ## Status
 
-Validated with `pluginval --strictness-level 10` (VST3). Not yet: AU (by decision), Windows signing and
+Validated with `pluginval --strictness-level 10` (VST3). CLAP was dropped for the MVP, so its
+`clap-validator` results no longer apply.
+Not yet: AU (by decision), Windows signing and
 macOS notarization (needs an Apple developer account), presets, licensing. CI builds Windows and macOS.

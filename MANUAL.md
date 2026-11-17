@@ -44,19 +44,24 @@ the value by hand.
 
 ### Drive (0–100 %)
 How hard the output transformer core is pushed, and how much the fan ports bleed between L and R.
-The channel instance ignores it. The core saturates on flux, so the low end goes first:
+The channel instance ignores it. The core saturates on flux, so the low end goes first. A class-A
+stage behind the core adds the warmth: it shapes only the band below 1.5 kHz, and its bias gives
+the even harmonics. Above 4 kHz a second stage, driven harder, adds air: the top end gets its own
+even harmonics. The mids between the two stages pass untouched. The bus top shelf follows Drive
+too: +1 dB above 10 kHz at the default 30 %, flat at 0 %, and linear in between.
 
 | Drive | THD, 50 Hz @ −18 dBFS | 50 Hz @ −6 dBFS | 1 kHz @ −6 dBFS |
 |---|---|---|---|
 | 0 % | off | off | off |
-| 30 % (default) | −59 dB | −47 dB | −73 dB |
-| 70 % | −42 dB | −30 dB | −55 dB |
-| 100 % | −29 dB | −19 dB | −42 dB |
+| 30 % (default) | −57 dB | −38 dB | −59 dB |
+| 70 % | −41 dB | −28 dB | −52 dB |
+| 100 % | −29 dB | −18 dB | −42 dB |
 
 The default is a design target: low enough at 0 VU to stay out of the way on its own, there when
-you push it. At 50 Hz it sits between Waves NLS Mike (−56 dB) and Nevo (−70 dB) at their defaults,
-and it is cleaner than all three NLS studios above the low end. For a nearly transparent bus like bx_console's (harmonics under −100 dBc), use
-Drive 0 %. Even harmonics sit 15–20 dB under the odd ones, and their size differs per unit.
+you push it. At 50 Hz it sits between Waves NLS Mike (−56 dB) and Nevo (−70 dB) at their defaults.
+At 1 kHz the distortion is even-led: the second harmonic sits 8 to 12 dB above the third from
+−20 to −3 dBFS. By 70 % Drive the odd harmonics catch up, which is what a pushed iron core does.
+For a nearly transparent bus like bx_console's (harmonics under −100 dBc), use Drive 0 %.
 
 ### Channels (1–48)
 How many tracks you are summing. With **Auto** on, the bus uses the number of Channel instances
@@ -84,9 +89,10 @@ Makeup after the decoder. Use it to level-match when you A/B; the plugin does no
 you.
 
 ### Clean
-Switches off everything except the cubic pair: tolerance EQ, crosstalk, transformer, bandwidth
-and noise. A channel and a bus instance both on Clean null to the last bit for one track, so you
-can check the claim yourself. It also silences the noise floor for stem bounces.
+Switches off everything except the cubic pair: tolerance EQ, crosstalk, transformer, bandwidth,
+the bus top-end shelf and noise. A channel and a bus instance both on Clean
+null to the last bit for one track, so you can check the claim yourself. It also silences the
+noise floor for stem bounces.
 
 ### Bleed / Load (Advanced, need a sidechain)
 Route another bus into the plugin's sidechain input and these two use it instead of guessing.
@@ -111,9 +117,12 @@ With nothing routed, both are completely inert and the buffers the host hands us
   headroom at lower settings). Past that point it limits softly instead of splattering. A hot
   32-track sum can reach it; pull the channel levels down, not the bus.
 - On a Bus instance the **Clip** LED lights when the input reaches that clamp. Drive, Channels,
-  Bleed, Load, Channels and the Light / Heavy buttons only show in Bus mode; Channel mode shows
-  Fader instead of Output.
-- The Light / Heavy buttons set Drive and Channels only. Summing never changes behind your back.
+  Bleed, Load and the Zero / Light / Heavy buttons only show in Bus mode; Channel mode shows
+  Fader instead of Output, with a VU meter calibrated to 0 VU = -18 dBFS.
+- The Zero / Light / Heavy buttons set Drive (0 / 35 / 55 %) and, for Light and Heavy only,
+  Channels (32 / 24). Zero leaves Channels alone. Summing never changes behind your back.
+- When **Link** is off and this instance's Summing differs from the session value, the Amount
+  control shows a **MISMATCH** badge. Matching it again clears the badge.
 
 ---
 
@@ -122,8 +131,9 @@ With nothing routed, both are completely inert and the buffers the host hands us
 - Not a tape/console "colour" plugin. There is no EQ curve to pick and no drive preset that makes
   it sound like a specific desk.
 - Not an oversampled design. Oversampling would break the exact single-channel null, which is the
-  point of the design. Aliasing is kept down instead: one track through the bus measures −95 dBc at
-  15 kHz −6 dBFS, and the pre-emphasis lowers what summed top-end tracks fold back.
+  point of the design. Only the bus transformer core runs at 2× (zero-latency polyphase halfband
+  IIR below 88.2 kHz): one track through the bus measures −109 dBc at 15 kHz −6 dBFS, and the
+  pre-emphasis lowers what summed top-end tracks fold back.
 - Not a compressor. **Load** moves distortion and bandwidth, not level.
 
 ---
@@ -134,20 +144,22 @@ With nothing routed, both are completely inert and the buffers the host hands us
 |---|---|
 | Curve pair null (encode → decode) | −178 dBFS |
 | One track through the plugin, Clean | < 10⁻⁶ (−120 dB) |
-| THD at defaults, 50 Hz / 1 kHz @ −18 dBFS | −59 / −84 dB |
-| H2 under H3 at the default unit, −30 to −4 dBFS | 16 to 19 dB |
-| Frequency response at defaults, 32 Hz / 20 kHz | −0.2 / −0.25 dB |
+| THD at defaults, 50 Hz / 1 kHz @ −18 dBFS | −57 / −76 dB |
+| H2 over H3 at 1 kHz, Drive 30 %, −20 to −3 dBFS | 8 to 12 dB |
+| H2 at 5 kHz @ −18 dBFS, Drive 30 % (H3 −100 dB) | −70 dB |
+| Frequency response at defaults, 32 Hz / 20 kHz | −0.23 / +0.78 dB |
 | IMD (SMPTE 60 Hz + 7 kHz) at defaults | −43 dB |
-| Alias spur, 15 kHz @ −6 dBFS | −95 dBc |
+| Bass sidebands on a 7 kHz tone (60 Hz at −6 dBFS) | −57 dB |
+| Alias spur, 15 kHz @ −6 dBFS | −109 dBc |
 | Two loud top-end tracks, folded product | −48 dB |
 | Crosstalk, Drive 0 → 1 | −74 dB → −60 dB |
 | Noise floor, 16 channels | −108.5 dBFS RMS (about −120 for one, −105 for 32) |
 | Output identical at any host block size (1 / 64 / 4096) | yes |
 | 1 kHz gain across 44.1 / 48 / 96 kHz (Drive 70 %), and H3 within 1.5 dB | within 0.1 dB |
 | Latency | 0 samples |
-| CPU, 32-channel bus instance | ~0.43 % of one core |
-| CPU, 1 channel instance | ~0.06 % of one core |
-| CPU, 100-track session (100 channels + 1 bus) | ~7 % of one core |
+| CPU, 32-channel bus instance | ~1.8 % of one core |
+| CPU, 1 channel instance | ~0.07 % of one core |
+| CPU, 100-track session (100 channels + 1 bus) | ~9 % of one core |
 
 How these were measured, and how bx_console compares on the same host, is in
 `docs/validation/2026-11-11-bx-reference/`.

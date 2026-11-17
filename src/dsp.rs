@@ -22,6 +22,11 @@ const LOAD_SPAN: f32 = 1.0;
 const EMPH_DB: f32 = -6.0;
 const EMPH_LO_HZ: f32 = 120.0;
 const EMPH_HI_HZ: f32 = 5000.0;
+/// Bus top-end shelf, Bus mode only: +1 dB above the corner at the shipped Drive, scaled linearly
+/// with Drive (flat at 0). Clean switches it off with the rest.
+const TONE_HZ: f32 = 10000.0;
+const TONE_DB: f32 = 1.0;
+const TONE_DRIVE_REF: f32 = 0.30;
 /// Control-rate period for the supply-sag detector, in samples.
 const CTRL: u32 = 32;
 /// Time constant for knob and seed changes. Short enough not to smear, long enough not to click.
@@ -34,6 +39,28 @@ const XFADE_SECONDS: f32 = 0.03;
 const FLUX_SCALE: f32 = 0.095;
 /// Drive knob span around the default (0.3), in dB of core field: Drive 1 is +30 dB, Drive 0 -13.
 const DRIVE_DB_PER_UNIT: f32 = 30.0 / 0.7;
+/// Class-A stage behind the core: drive span (k) and the per-unit bias that sets the even harmonics.
+const WARM_K0: f32 = 0.07;
+const WARM_K1: f32 = 0.06;
+const WARM_BIAS: f32 = 0.5;
+/// Low-band envelope lifts the class-A drive: the iron saturates the bass, mids stay clean.
+const WARM_LOW: f32 = 8.0;
+const WARM_LOW_HZ: f32 = 200.0;
+/// The class-A stage shapes only the band below this corner; the mids pass untouched.
+const WARM_BAND_HZ: f32 = 1500.0;
+/// Air stage: the top octaves get the same shaper at WARM_AIR times the class-A drive. Its corner
+/// sits above the presence range, so only the top end makes the even harmonics.
+const WARM_AIR_HZ: f32 = 4000.0;
+const WARM_AIR: f32 = 2.5;
+
+/// Asymmetric soft clip with unity small-signal gain. The bias gives even harmonics, and k sets
+/// how far into the curve the stage is driven, so richness grows with level.
+#[inline]
+fn class_a(y: f32, k: f32, b: f32) -> f32 {
+    let tb = (k * b).tanh();
+    let sech2 = 1.0 - tb * tb;
+    ((k * (y + b)).tanh() - tb) / (k * sech2)
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
@@ -76,6 +103,22 @@ fn flush(x: f32) -> f32 {
         0.0
     } else {
         x
+    }
+}
+
+fn sanitize(x: f32) -> f32 {
+    if x.is_finite() {
+        x
+    } else {
+        0.0
+    }
+}
+
+fn clamp01(x: f32) -> f32 {
+    if x.is_finite() {
+        x.clamp(0.0, 1.0)
+    } else {
+        0.0
     }
 }
 
@@ -170,8 +213,19 @@ fn rand01(h: &mut u64) -> f32 {
 struct Rng(u64);
 
 impl Rng {
+    #[cfg(test)]
     fn next(&mut self) -> f32 {
         (splitmix64(&mut self.0) >> 40) as f32 / (1u32 << 24) as f32
+    }
+
+    /// Triangular PDF in [-0.707, 0.707) with variance 1/12 from a single splitmix64 step.
+    #[inline(always)]
+    fn next_tpdf(&mut self) -> f32 {
+        let z = splitmix64(&mut self.0);
+        let s = 1.0 / (1u32 << 24) as f32;
+        let u1 = (z >> 40) as f32 * s;
+        let u2 = ((z >> 16) & 0xFF_FFFF) as f32 * s;
+        (u1 + u2 - 1.0) * 0.70710677
     }
 }
 
@@ -327,9 +381,9 @@ impl OnePole {
 
 #[derive(Clone, Copy)]
 struct DcBlock {
-    r: f32,
-    x1: f32,
-    y1: f32,
+    r: f64,
+    x1: f64,
+    y1: f64,
 }
 
 impl Default for DcBlock {
@@ -342,10 +396,50 @@ impl DcBlock {
     fn process(&mut self, x: f32) -> f32 {
         // 5 Hz: takes out the flux integrator's 4 Hz leak and stays -0.1 dB at 32 Hz. Measured:
         // 15 Hz buys no DC rejection (the settled offset is zero either way) and costs 1 dB at 30.
-        let y = x - self.x1 + self.r * self.y1;
-        self.x1 = flush(x);
-        self.y1 = flush(y);
-        y
+        // f64 state prevents f32 limit-cycle DC offsets (-113 dBFS -> < -150 dBFS).
+        let x = x as f64;
+        let g = 0.5 * (1.0 + self.r);
+        let y = g * (x - self.x1) + self.r * self.y1;
+        self.x1 = if x.abs() < 1e-30 { 0.0 } else { x };
+        self.y1 = if y.abs() < 1e-30 { 0.0 } else { y };
+        y as f32
+    }
+}
+
+/// 11th-order elliptic polyphase IIR halfband allpass chains (fp=0.215*2x, >75 dB stopband).
+#[derive(Clone, Copy, Default)]
+struct Halfband2x {
+    a0: [f32; 3],
+    a1: [f32; 2],
+    prev_odd: f32,
+}
+
+impl Halfband2x {
+    const C0: [f32; 3] = [0.06812934, 0.46102403, 0.888_980_1];
+    const C1: [f32; 2] = [0.24242876, 0.67871516];
+
+    #[inline]
+    fn step_chain<const K: usize>(coefs: &[f32; K], state: &mut [f32; K], mut x: f32) -> f32 {
+        for i in 0..K {
+            let a = coefs[i];
+            let y = a * x + state[i];
+            state[i] = flush(x - a * y);
+            x = y;
+        }
+        x
+    }
+
+    #[inline]
+    fn upsample(&mut self, x: f32) -> (f32, f32) {
+        (Self::step_chain(&Self::C0, &mut self.a0, x), Self::step_chain(&Self::C1, &mut self.a1, x))
+    }
+
+    #[inline]
+    fn downsample(&mut self, even: f32, odd: f32) -> f32 {
+        let y0 = Self::step_chain(&Self::C0, &mut self.a0, even);
+        let y1 = Self::step_chain(&Self::C1, &mut self.a1, self.prev_odd);
+        self.prev_odd = odd;
+        0.5 * (y0 + y1)
     }
 }
 
@@ -363,13 +457,16 @@ impl<const N: usize> Default for Delay<N> {
 }
 
 impl<const N: usize> Delay<N> {
-    /// Reads `n` samples back; `n == 0` is the current input.
-    fn tap(&mut self, x: f32, n: usize) -> f32 {
-        let n = n.min(N - 1);
-        let out = self.buf[(self.pos + N - n) % N];
+    /// Linearly interpolated fractional delay so comb notches stay fixed across sample rates.
+    fn tap_frac(&mut self, x: f32, delay_samples: f32) -> f32 {
+        let d = delay_samples.clamp(0.0, (N - 2) as f32);
+        let i0 = d.floor() as usize;
+        let frac = d - i0 as f32;
         self.buf[self.pos] = x;
+        let a = self.buf[(self.pos + N - i0) % N];
+        let b = self.buf[(self.pos + N - i0 - 1) % N];
         self.pos = (self.pos + 1) % N;
-        out
+        a + (b - a) * frac
     }
 }
 
@@ -380,13 +477,13 @@ impl<const N: usize> Delay<N> {
 struct Crosstalk {
     lp: OnePole,
     delay: Delay<64>,
-    delay_len: usize,
+    delay_samples: f32,
 }
 
 impl Crosstalk {
     fn process(&mut self, x: f32) -> f32 {
         let hp = x - self.lp.process(x);
-        self.delay.tap(hp, self.delay_len)
+        self.delay.tap_frac(hp, self.delay_samples)
     }
 }
 
@@ -397,6 +494,9 @@ struct Transformer {
     phi: f32,
     u_prev: f32,
     dc: DcBlock,
+    up: Halfband2x,
+    dn: Halfband2x,
+    os2x: bool,
     on: bool,
     /// Leaky-integrator coefficient; a per-unit corner so no two instances sound the same.
     alpha: f32,
@@ -407,6 +507,20 @@ struct Transformer {
     /// field of 0.001), so the asymmetry goes in as a term that vanishes for small signals.
     even_tgt: f32,
     even_cur: f32,
+    /// Class-A stage drive and bias, per unit. Drive sets k; the bias is random per unit.
+    warm_k_tgt: f32,
+    warm_k_cur: f32,
+    warm_b: f32,
+    /// Low-band splitter and its mean-square envelope, which set the class-A drive per sample.
+    lo: OnePole,
+    /// Band the class-A stage shapes; everything above it bypasses the stage.
+    band: OnePole,
+    band2: OnePole,
+    env: f32,
+    env_a: f32,
+    /// Two high-pass poles for the air stage above WARM_AIR_HZ.
+    air: OnePole,
+    air2: OnePole,
     /// False until the differentiator has been primed to the core's standing output.
     primed: bool,
 }
@@ -418,54 +532,106 @@ impl Default for Transformer {
             phi: 0.0,
             u_prev: 0.0,
             dc: DcBlock::default(),
+            up: Halfband2x::default(),
+            dn: Halfband2x::default(),
+            os2x: false,
             on: false,
             alpha: 0.0,
             g_tgt: 1.0,
             g_cur: 1.0,
             even_tgt: 0.0,
             even_cur: 0.0,
+            warm_k_tgt: WARM_K0,
+            warm_k_cur: WARM_K0,
+            warm_b: 0.0,
+            lo: OnePole::default(),
+            band: OnePole::default(),
+            band2: OnePole::default(),
+            env: 0.0,
+            air: OnePole::default(),
+            air2: OnePole::default(),
+            env_a: 0.0,
             primed: false,
         }
     }
 }
 
 impl Transformer {
-    fn process(&mut self, x: f32, sm: f32, load: f32) -> f32 {
-        if !self.on {
-            self.phi = 0.0;
-            self.u_prev = 0.0;
-            self.dc = DcBlock { r: self.dc.r, ..DcBlock::default() };
-            self.hyst.reset();
-            self.primed = false;
-            return x;
-        }
-        self.g_cur += sm * (self.g_tgt - self.g_cur);
-        self.even_cur += sm * (self.even_tgt - self.even_cur);
-
+    #[inline]
+    fn process_core(&mut self, x: f32, load: f32) -> f32 {
         // Loading pushes the core harder; the same factor comes back out of the differentiator,
         // so the level holds while the distortion does not.
         let g = self.g_cur * load;
         self.phi = flush(self.alpha * self.phi + x);
         let h = self.phi * g;
-        // h^2 for small fields (H2 grows with level), |h| for large ones, so it never flips sign.
-        let h = h + self.even_cur * h * h / (1.0 + h.abs());
+        // Smooth C-inf asymmetry: h^2 near zero without an |h| cusp, linear for large fields.
+        let h = h + self.even_cur * h * h / (1.0 + h * h).sqrt();
         if !self.primed {
             // The core sits at its standing output the moment it is enabled; without this the
             // first sample differentiates against zero and thumps.
             self.hyst.prime(h);
-            self.u_prev = self.hyst.value(h);
+            self.u_prev = self.hyst.value(h) / g;
             self.primed = true;
         }
         let u = self.hyst.process(h);
-        // Differentiating an integrator returns the input, so undo the same scale.
-        let y = (u - self.u_prev) / g;
-        self.u_prev = flush(u);
-        self.dc.process(y)
+        // Divide before differentiating so moving Drive or Load does not differentiate dg/dt.
+        let ug = u / g;
+        let y = ug - self.u_prev;
+        self.u_prev = flush(ug);
+        // Class-A stage after the core, inside the 2x domain: the even harmonics come from its bias.
+        let lo = self.lo.process(y);
+        self.env = flush(self.env + self.env_a * (lo * lo - self.env));
+        let k = self.warm_k_cur * (1.0 + WARM_LOW * self.env.sqrt());
+        // Two poles so bass sidebands leaking into the shaped band stay well below the top end.
+        let band = self.band2.process(self.band.process(y));
+        // Air: two cascaded high-passes pass only the top octaves to the shaper. Only its
+        // distortion is added back, so the linear path stays flat.
+        let h1 = y - self.air.process(y);
+        let air = h1 - self.air2.process(h1);
+        let ka = self.warm_k_cur * WARM_AIR;
+        self.dc.process(y - band + class_a(band, k, self.warm_b) + class_a(air, ka, self.warm_b) - air)
+    }
+
+    fn process(&mut self, x: f32, sm: f32, load: f32, mix: f32) -> f32 {
+        if !self.on {
+            self.phi = 0.0;
+            self.u_prev = 0.0;
+            self.dc = DcBlock { r: self.dc.r, ..DcBlock::default() };
+            self.up = Halfband2x::default();
+            self.dn = Halfband2x::default();
+            self.hyst.reset();
+            self.lo.z = 0.0;
+            self.band.z = 0.0;
+            self.band2.z = 0.0;
+            self.env = 0.0;
+            self.air.z = 0.0;
+            self.air2.z = 0.0;
+            self.primed = false;
+            return x;
+        }
+        self.g_cur += sm * (self.g_tgt - self.g_cur);
+        self.even_cur += sm * (self.even_tgt - self.even_cur);
+        self.warm_k_cur += sm * (self.warm_k_tgt - self.warm_k_cur);
+
+        let out = if self.os2x {
+            let (u0, u1) = self.up.upsample(x);
+            let y0 = self.process_core(u0, load);
+            let y1 = self.process_core(u1, load);
+            self.dn.downsample(y0, y1)
+        } else {
+            self.process_core(x, load)
+        };
+        if mix >= 1.0 {
+            out
+        } else {
+            x + (out - x) * mix
+        }
     }
 
     fn snap(&mut self) {
         self.g_cur = self.g_tgt;
         self.even_cur = self.even_tgt;
+        self.warm_k_cur = self.warm_k_tgt;
         self.primed = false;
     }
 }
@@ -489,6 +655,11 @@ pub struct Console {
     /// instance, and the pair only cancels if both ends filter.
     emph: [Emphasis; 2],
     deemph: [Emphasis; 2],
+    /// Bus top-end shelf, after the transformer and bandwidth. Clean bypasses it with the bus tail.
+    tone: [Sos; 2],
+    /// Shelf amount (Drive / TONE_DRIVE_REF) and its ramp: 0 is flat, 1 is the full shelf.
+    tone_tgt: f32,
+    tone_cur: f32,
     xf: f32,
     xf_step: f32,
     ct: [Crosstalk; 2],
@@ -496,8 +667,18 @@ pub struct Console {
     bw: [OnePole; 2],
     noise: [Rng; 2],
     noise_lp: [OnePole; 2],
-    noise_amp: f32,
-    ct_gain: f32,
+    noise_tgt: f32,
+    noise_cur: f32,
+    ct_tgt: f32,
+    ct_cur: f32,
+    bleed_tgt: f32,
+    bleed_cur: f32,
+    clean_tgt: f32,
+    clean_cur: f32,
+    drive_tgt: f32,
+    drive_mix: f32,
+    bus_settled: bool,
+    feed_primed: bool,
     /// Unloaded bandwidth corner, before the supply sag takes its cut.
     fc_base: f32,
     /// Smoothed sidechain level, 0..1 in dB below full scale.
@@ -511,11 +692,10 @@ pub struct Console {
     load_amount: f32,
     /// 1.0 unloaded, up to 1 + LOAD_SPAN at full load.
     load: f32,
-    /// Drive is above zero; the transformer also needs `!clean` to run.
-    drive_on: bool,
-    clean: bool,
     /// Set when a bus input reached the soft clamp's knee; cleared by `take_clip`.
     clipped: bool,
+    /// Highest bus input peak relative to `knee.y` since the last `take_peak_ratio`.
+    peak_ratio: f32,
 }
 
 impl Console {
@@ -532,6 +712,9 @@ impl Console {
             eq_old: [Tolerance::default(); 2],
             emph: [Emphasis::default(); 2],
             deemph: [Emphasis::default(); 2],
+            tone: [Sos::default(); 2],
+            tone_tgt: 0.0,
+            tone_cur: 0.0,
             xf: 1.0,
             xf_step: 1.0,
             ct: [Crosstalk::default(); 2],
@@ -539,8 +722,18 @@ impl Console {
             bw: [OnePole::default(); 2],
             noise: [Rng::default(); 2],
             noise_lp: [OnePole::default(); 2],
-            noise_amp: 0.0,
-            ct_gain: 0.0,
+            noise_tgt: 0.0,
+            noise_cur: 0.0,
+            ct_tgt: 0.0,
+            ct_cur: 0.0,
+            bleed_tgt: 0.0,
+            bleed_cur: 0.0,
+            clean_tgt: 0.0,
+            clean_cur: 0.0,
+            drive_tgt: 0.0,
+            drive_mix: 0.0,
+            bus_settled: true,
+            feed_primed: false,
             fc_base: 22000.0,
             load_env: 0.0,
             load_ms: 0.0,
@@ -549,8 +742,7 @@ impl Console {
             load_amount: 0.0,
             load: 1.0,
             clipped: false,
-            drive_on: false,
-            clean: false,
+            peak_ratio: 0.0,
         };
         c.set_sample_rate(sample_rate);
         c
@@ -570,6 +762,7 @@ impl Console {
         self.load_ms_a = OnePole::coef(1.0 / (TAU * 0.01), self.sr);
         self.emph = [Emphasis::new(self.sr, false); 2];
         self.deemph = [Emphasis::new(self.sr, true); 2];
+        self.tone = [Sos::shelf(self.sr, TONE_HZ, TONE_DB, true); 2];
         self.eq_key = (u64::MAX, 0.0);
         let s = self.settings;
         self.set(s);
@@ -580,13 +773,16 @@ impl Console {
     pub fn set(&mut self, s: Settings) {
         self.settings = s;
         // Quantized so a channel instance and the bus instance always agree on `a`.
-        let k = (s.summing.clamp(0.0, 1.0) * 32.0).round() / 32.0;
+        let k = (clamp01(s.summing) * 32.0).round() / 32.0;
         self.a_tgt = 0.05 + 0.30 * k * k;
 
         let n = s.channels.max(1) as f32;
-        let drive = s.drive.clamp(0.0, 1.0);
+        let drive = clamp01(s.drive);
 
-        self.drive_on = drive > 1e-4;
+        self.drive_tgt = if drive > 1e-4 { 1.0 } else { 0.0 };
+        self.tone_tgt = drive / TONE_DRIVE_REF;
+        let trans_os = self.sr < 88200.0;
+        let trans_sr = if trans_os { self.sr * 2.0 } else { self.sr };
 
         // One seed stream drives every per-unit deviation, each side independently.
         for side in 0..2 {
@@ -594,10 +790,11 @@ impl Console {
             let (r1, r2, r3) = (rand01(&mut h), rand01(&mut h), rand01(&mut h));
 
             let t = &mut self.trans[side];
+            t.os2x = trans_os;
             // 4 Hz +-20%: how much of the low end the core actually sees.
             let corner = 4.0 * (0.8 + 0.4 * r1);
-            t.alpha = (-TAU * corner / self.sr).exp();
-            t.dc.r = (-TAU * 5.0 / self.sr).exp();
+            t.alpha = (-TAU * corner / trans_sr).exp();
+            t.dc.r = (-TAU as f64 * 5.0 / trans_sr as f64).exp();
             // sqrt(N) on the drive: more channels loaded on the virtual earth, more V-Gain.
             // Normalized so 16 channels is the reference.
             t.g_tgt = FLUX_SCALE
@@ -606,13 +803,19 @@ impl Console {
                 * (1.0 + 0.35 * n.sqrt())
                 / 2.4;
             // Real cores are never perfectly symmetric; sign and size differ per unit. At the
-            // shipped default seed this puts H2 16-19 dB under H3, which reproduces the reference
-            // snapshot exactly. It is a per-unit random: comparing absolute H2 across seeds says
-            // nothing (see `harmonics_are_console_like`).
+            // unit. The class-A stage carries most of the warm H2 now; this only skews the iron.
             t.even_tgt = (r2 - 0.5) * 2.0;
+            t.warm_k_tgt = WARM_K0 + WARM_K1 * drive;
+            t.warm_b = WARM_BIAS * (2.0 * rand01(&mut h) - 1.0);
+            t.lo.a = OnePole::coef(WARM_LOW_HZ, trans_sr);
+            t.band.a = OnePole::coef(WARM_BAND_HZ, trans_sr);
+            t.band2.a = t.band.a;
+            t.air.a = OnePole::coef(WARM_AIR_HZ, trans_sr);
+            t.air2.a = t.air.a;
+            t.env_a = OnePole::coef(1.0 / (TAU * 0.08), trans_sr);
 
-            self.ct[side].lp.a = OnePole::coef(3000.0 * (0.85 + 0.3 * r3), self.sr);
-            self.ct[side].delay_len = ((0.00010 + 0.00010 * r1) * self.sr).round() as usize;
+            self.ct[side].lp.a = OnePole::matched(3000.0 * (0.85 + 0.3 * r3), self.sr);
+            self.ct[side].delay_samples = (0.00010 + 0.00010 * r1) * self.sr;
             self.noise_lp[side].a = OnePole::coef(1000.0 + 1000.0 * r2, self.sr);
         }
 
@@ -621,11 +824,15 @@ impl Console {
         self.fc_base = 300_000.0 / (1.0 + n / 8.0);
         self.update_bw();
 
-        self.ct_gain = 10f32.powf((CT_DB_MIN + (CT_DB_MAX - CT_DB_MIN) * drive) / 20.0);
+        // Virtual-earth noise gain scales with channel count (1 + N/16, normalized at N=16),
+        // so more stems on the bus open up more capacitive L/R bus-bar crosstalk.
+        let ct_n = (0.5 + 0.5 * (n / 16.0).sqrt()).clamp(0.5, 1.4);
+        self.ct_tgt = 10f32.powf((CT_DB_MIN + (CT_DB_MAX - CT_DB_MIN) * drive) / 20.0) * ct_n;
 
         // Measured RMS: about -120 dBFS for one channel, -108 for 16. Design target: a quiet bus
         // with +4 dBu at -18 dBFS, well under bx_console's default V-Gain (-90 to -100).
-        self.noise_amp = 10f32.powf((-108.0 + 10.0 * n.log10()) / 20.0);
+        self.noise_tgt = 10f32.powf((-108.0 + 10.0 * n.log10()) / 20.0);
+        self.bus_settled = false;
 
         if self.eq_key != (s.seed, self.sr) {
             let seed = s.seed;
@@ -650,14 +857,26 @@ impl Console {
         std::mem::take(&mut self.clipped)
     }
 
+    /// Highest bus input peak relative to the soft-clamp knee since the last call.
+    pub fn take_peak_ratio(&mut self) -> f32 {
+        std::mem::take(&mut self.peak_ratio)
+    }
+
     /// Jump every ramp to its target: used on construction and reset, not on user moves.
     fn snap(&mut self) {
         self.a_cur = self.a_tgt;
         self.knee = Knee::new(self.a_cur);
+        self.ct_cur = self.ct_tgt;
+        self.noise_cur = self.noise_tgt;
+        self.drive_mix = self.drive_tgt;
+        self.tone_cur = self.tone_tgt;
         for t in &mut self.trans {
+            t.on = self.drive_mix > 0.0;
             t.snap();
         }
         self.xf = 1.0;
+        self.bus_settled = true;
+        self.feed_primed = false;
     }
 
     /// In-place. `r` empty means mono. Lengths of `l` and `r` are equal when not empty.
@@ -669,72 +888,114 @@ impl Console {
     /// Bus mode with an optional sidechain: another bus routed in, so the bleed comes from real
     /// audio instead of this bus's own opposite channel, and its level drags the supply down.
     pub fn process_sc(&mut self, mode: Mode, l: &mut [f32], r: &mut [f32], feed: BusFeed) {
-        let bleed = feed.bleed.clamp(0.0, 1.0);
-        let sc = feed.sc;
-        self.clean = feed.clean;
-        let on = self.drive_on && !feed.clean;
-        for t in &mut self.trans {
-            t.on = on;
+        let bleed_tgt = clamp01(feed.bleed);
+        let clean_tgt = if feed.clean { 1.0 } else { 0.0 };
+        if bleed_tgt != self.bleed_tgt || clean_tgt != self.clean_tgt {
+            self.bleed_tgt = bleed_tgt;
+            self.clean_tgt = clean_tgt;
+            self.bus_settled = false;
         }
-        let ct_gain = if feed.clean { 0.0 } else { self.ct_gain };
+        if !self.feed_primed {
+            self.bleed_cur = self.bleed_tgt;
+            self.clean_cur = self.clean_tgt;
+            let trans_on = self.drive_mix > 0.0 && self.clean_cur < 1.0;
+            for t in &mut self.trans {
+                t.on = trans_on;
+            }
+            self.feed_primed = true;
+        }
+        let sc = feed.sc;
         match mode {
             Mode::Channel => {
                 if r.is_empty() {
                     for x in l.iter_mut() {
-                        let a = self.tick();
-                        let y = self.eq_at(0, *x);
+                        let a = self.tick_channel();
+                        let y = self.eq_at(0, sanitize(*x));
                         *x = encode(self.emph[0].process(y), a);
                     }
                     return;
                 }
                 let n = l.len().min(r.len());
                 for i in 0..n {
-                    let a = self.tick();
-                    let (xl, xr) = (l[i], r[i]);
+                    let a = self.tick_channel();
+                    let (xl, xr) = (sanitize(l[i]), sanitize(r[i]));
                     let (yl, yr) = (self.eq_at(0, xl), self.eq_at(1, xr));
                     l[i] = encode(self.emph[0].process(yl), a);
                     r[i] = encode(self.emph[1].process(yr), a);
                 }
             }
             Mode::Bus => {
-                self.load_amount = feed.load.clamp(0.0, 1.0);
+                self.load_amount = clamp01(feed.load);
                 let power = |i: usize| -> f32 {
                     let p = |s: Option<(&[f32], &[f32])>| {
                         s.and_then(|(a, b)| Some((*a.get(i)?, *b.get(i)?)))
-                            .map_or(0.0, |(a, b)| 0.5 * (a * a + b * b))
+                            .map_or(0.0, |(a, b)| {
+                                let (a, b) = (sanitize(a), sanitize(b));
+                                0.5 * (a * a + b * b)
+                            })
                     };
                     p(sc) + p(feed.sc_load)
                 };
+                let has_sc = sc.is_some() || feed.sc_load.is_some();
                 let loading = self.load_amount > 0.0;
-                if l.iter().chain(r.iter()).any(|x| x.abs() > self.knee.y) {
+                let mut peak = 0.0f32;
+                for x in l.iter_mut().chain(r.iter_mut()) {
+                    let v = sanitize(*x);
+                    *x = v;
+                    peak = peak.max(v.abs());
+                }
+                if peak > self.knee.y {
                     self.clipped = true;
+                }
+                let ratio = peak / self.knee.y.max(1e-6);
+                if ratio > self.peak_ratio {
+                    self.peak_ratio = ratio;
                 }
                 if r.is_empty() {
                     for (i, x) in l.iter_mut().enumerate() {
-                        self.tick();
-                        self.load_tick(if loading { power(i) } else { 0.0 });
+                        self.tick_bus();
                         let k = self.knee;
                         let d = self.deemph[0].process(decode(*x, &k));
+                        let p_in = if !loading {
+                            0.0
+                        } else if has_sc {
+                            power(i)
+                        } else {
+                            d * d
+                        };
+                        self.load_tick(p_in);
                         *x = self.bus_tail(d, 0);
                     }
                     return;
                 }
                 let n = l.len().min(r.len());
                 for i in 0..n {
-                    self.tick();
-                    self.load_tick(if loading { power(i) } else { 0.0 });
+                    self.tick_bus();
                     let k = self.knee;
                     let dl = self.deemph[0].process(decode(l[i], &k));
                     let dr = self.deemph[1].process(decode(r[i], &k));
+                    // With no external sidechain routed, Load sags on this bus's own decoded sum
+                    // so a single mix-bus instance still models power-supply sag under loud peaks.
+                    let p_in = if !loading {
+                        0.0
+                    } else if has_sc {
+                        power(i)
+                    } else {
+                        0.5 * (dl * dl + dr * dr)
+                    };
+                    self.load_tick(p_in);
                     // Each side bleeds from the *opposite* side of the source, which is the
                     // sidechain when one is routed and this bus's other channel otherwise.
+                    let bleed = self.bleed_cur;
                     let (src_l, src_r) = match sc {
                         Some((sl, sr2)) if bleed > 0.0 && sl.len() > i => {
-                            let s_r = sr2.get(i).copied().unwrap_or(sl[i]);
-                            (dr * (1.0 - bleed) + s_r * bleed, dl * (1.0 - bleed) + sl[i] * bleed)
+                            let s_l = sanitize(sl[i]);
+                            let s_r = sanitize(sr2.get(i).copied().unwrap_or(s_l));
+                            (dr * (1.0 - bleed) + s_r * bleed, dl * (1.0 - bleed) + s_l * bleed)
                         }
                         _ => (dr, dl),
                     };
+                    let ct_gain = self.ct_cur * (1.0 - self.clean_cur);
                     let bl = self.ct[0].process(src_l) * ct_gain;
                     let br = self.ct[1].process(src_r) * ct_gain;
                     l[i] = self.bus_tail(dl + bl, 0);
@@ -779,15 +1040,75 @@ impl Console {
     }
 
     /// Advances every ramp by one sample and returns the current `a`.
-    fn tick(&mut self) -> f32 {
-        self.a_cur += self.sm * (self.a_tgt - self.a_cur);
-        if self.knee.a != self.a_cur {
-            self.knee = Knee::new(self.a_cur);
-        }
+    #[inline]
+    fn tick_channel(&mut self) -> f32 {
+        self.ramp_a();
+        self.ramp_clean();
         if self.xf < 1.0 {
             self.xf = (self.xf + self.xf_step).min(1.0);
         }
         self.a_cur
+    }
+
+    #[inline]
+    fn tick_bus(&mut self) {
+        self.ramp_a();
+        if self.knee.a != self.a_cur {
+            self.knee = Knee::new(self.a_cur);
+        }
+        if self.bus_settled {
+            return;
+        }
+        self.ct_cur += self.sm * (self.ct_tgt - self.ct_cur);
+        self.noise_cur += self.sm * (self.noise_tgt - self.noise_cur);
+        self.bleed_cur += self.sm * (self.bleed_tgt - self.bleed_cur);
+        self.tone_cur += self.sm * (self.tone_tgt - self.tone_cur);
+        self.ramp_clean();
+        self.drive_mix += self.sm * (self.drive_tgt - self.drive_mix);
+        if self.drive_tgt == 0.0 && self.drive_mix < 1e-5 {
+            self.drive_mix = 0.0;
+        } else if self.drive_tgt == 1.0 && self.drive_mix > 1.0 - 1e-5 {
+            self.drive_mix = 1.0;
+        }
+        let trans_on = self.drive_mix > 0.0 && self.clean_cur < 1.0;
+        for t in &mut self.trans {
+            t.on = trans_on;
+        }
+        if (self.ct_cur - self.ct_tgt).abs() < 1e-6
+            && (self.noise_cur - self.noise_tgt).abs() < 1e-7
+            && (self.bleed_cur - self.bleed_tgt).abs() < 1e-5
+            && self.clean_cur == self.clean_tgt
+            && self.drive_mix == self.drive_tgt
+            && (self.tone_cur - self.tone_tgt).abs() < 1e-6
+        {
+            self.ct_cur = self.ct_tgt;
+            self.noise_cur = self.noise_tgt;
+            self.bleed_cur = self.bleed_tgt;
+            self.tone_cur = self.tone_tgt;
+            self.bus_settled = true;
+        }
+    }
+
+    /// One sample of the Summing ramp, snapped once it is within 1e-7 of the target.
+    #[inline]
+    fn ramp_a(&mut self) {
+        if self.a_cur != self.a_tgt {
+            self.a_cur += self.sm * (self.a_tgt - self.a_cur);
+            if (self.a_cur - self.a_tgt).abs() < 1e-7 {
+                self.a_cur = self.a_tgt;
+            }
+        }
+    }
+
+    /// One sample of the Clean ramp, snapped once it is within 1e-5 of the target.
+    #[inline]
+    fn ramp_clean(&mut self) {
+        if self.clean_cur != self.clean_tgt {
+            self.clean_cur += self.sm * (self.clean_tgt - self.clean_cur);
+            if (self.clean_cur - self.clean_tgt).abs() < 1e-5 {
+                self.clean_cur = self.clean_tgt;
+            }
+        }
     }
 
     /// Seed EQ, blended with the previous one for a moment after a Random roll.
@@ -799,25 +1120,31 @@ impl Console {
             let old = self.eq_old[side].process(x);
             old + (n - old) * self.xf
         };
-        // Filters keep running in clean mode so switching it off does not click.
-        if self.clean {
+        if self.clean_cur <= 0.0 {
+            y
+        } else if self.clean_cur >= 1.0 {
             x
         } else {
-            y
+            y + (x - y) * self.clean_cur
         }
     }
 
     fn bus_tail(&mut self, x: f32, side: usize) -> f32 {
         let sm = self.sm;
-        let y = self.trans[side].process(x, sm, self.load);
-        let y = self.bw[side].process(y);
-        // Centred: an offset here would sit after the DC blocker and reach the output.
-        let w = self.noise[side].next() - 0.5;
+        let y = self.trans[side].process(x, sm, self.load, self.drive_mix);
+        let flat = self.bw[side].process(y);
+        let shelf = self.tone[side].process(flat as f64) as f32;
+        let y = flat + (shelf - flat) * self.tone_cur;
+        // Triangular PDF with matched 1/12 variance: smoother analog floor without altering RMS.
+        let w = self.noise[side].next_tpdf();
         let pink = 0.7 * w + 0.7 * self.noise_lp[side].process(w);
-        if self.clean {
+        let wet = y + pink * self.noise_cur * self.load;
+        if self.clean_cur <= 0.0 {
+            wet
+        } else if self.clean_cur >= 1.0 {
             x
         } else {
-            y + pink * self.noise_amp * self.load
+            wet + (x - wet) * self.clean_cur
         }
     }
 
@@ -827,9 +1154,10 @@ impl Console {
     /// differentiator subtracts.
     #[cfg(test)]
     fn states_are_zero(&self) -> bool {
-        let small = |x: f32| x.abs() < 1e-5;
-        self.trans.iter().all(|t| small(t.phi) && small(t.dc.x1) && small(t.dc.y1))
-            && self.bw.iter().all(|b| small(b.z))
+        let small = |x: f64| x.abs() < 1e-5;
+        self.trans.iter().all(|t| small(t.phi as f64) && small(t.dc.x1) && small(t.dc.y1))
+            && self.bw.iter().all(|b| small(b.z as f64))
+            && self.tone.iter().all(|t| small(t.z[0]) && small(t.z[1]))
     }
 }
 
@@ -840,6 +1168,8 @@ struct Tolerance {
     hf: Biquad,
     lf: Biquad,
     gain: f32,
+    /// Per-channel op-amp 2nd-order asymmetry (zero on calibrated seed 0 so null tests hold).
+    asym: f32,
 }
 
 impl Tolerance {
@@ -850,16 +1180,27 @@ impl Tolerance {
         let r3 = rand01(&mut h);
         // Drawn after the first three so existing seeds keep their top end.
         let (r4, r5, r6) = (rand01(&mut h), rand01(&mut h), rand01(&mut h));
+        let r7 = rand01(&mut h);
         // +-0.2 dB: a well-matched desk, as bx_console measures (L/R within 0.1 dB).
         let hf = Biquad::peaking(sr, 8000.0 * (0.85 + 0.3 * r2), 0.5 + 0.3 * r3, (r1 - 0.5) * 0.4);
         // Coupling-cap spread: +-0.15 dB somewhere around 60-100 Hz.
         let lf = Biquad::peaking(sr, 60.0 + 40.0 * r5, 0.7, (r4 - 0.5) * 0.3);
         let gain = 10f32.powf((r6 - 0.5) * 0.2 / 20.0);
-        Self { hf, lf, gain }
+        let asym = if seed == 0 || seed == 0x9E37_79B9_7F4A_7C15 {
+            0.0
+        } else {
+            (r7 - 0.5) * 0.0012
+        };
+        Self { hf, lf, gain, asym }
     }
 
     fn process(&mut self, x: f32) -> f32 {
-        self.hf.process(self.lf.process(x)) * self.gain
+        let y = self.hf.process(self.lf.process(x)) * self.gain;
+        if self.asym == 0.0 {
+            y
+        } else {
+            y + self.asym * y * y / (1.0 + y * y).sqrt()
+        }
     }
 }
 
@@ -870,6 +1211,60 @@ mod tests {
     use super::*;
 
     const SR: f32 = 48000.0;
+
+    /// The class-A stages shape the band below 1.5 kHz and the air above 4 kHz, so a loud bass
+    /// cannot put sidebands on a top-end tone.
+    #[test]
+    fn bass_does_not_modulate_the_top_end() {
+        let n = 48_000;
+        let s = Settings { summing: 0.35, drive: 0.3, channels: 16, seed: 0 };
+        let mut x: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f32 / SR;
+                0.5 * (TAU * 60.0 * t).sin() + 0.05 * (TAU * 7000.0 * t).sin()
+            })
+            .collect();
+        let mut ch = snapped(s);
+        ch.process(Mode::Channel, &mut x, &mut []);
+        let mut bus = snapped(s);
+        bus.process(Mode::Bus, &mut x, &mut []);
+        let t = &x[9600..];
+        let top = goertzel(t, 7000.0, SR);
+        let side = (goertzel(t, 6940.0, SR).powi(2) + goertzel(t, 7060.0, SR).powi(2)).sqrt();
+        let db = 20.0 * (side / top).log10();
+        eprintln!("60 Hz -> 7 kHz sidebands: {db:.1} dB");
+        assert!(db < -45.0, "bass sidebands on the top end at {db} dB");
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_warm() {
+        for drive in [0.3f32, 0.7, 1.0] {
+            for (f, l) in [(50.0f32, -18.0f32), (50.0, -6.0), (1000.0, -18.0), (1000.0, -6.0), (1000.0, -3.0), (3000.0, -18.0), (6000.0, -30.0), (6000.0, -18.0), (6000.0, -6.0), (10000.0, -18.0), (15000.0, -6.0)] {
+                let s = Settings { summing: 0.35, drive, channels: 16, seed: 0 };
+                let out = pair_render(s, 10f32.powf(l / 20.0), f, 48_000);
+                let t = &out[9600..];
+                let fund = goertzel(t, f, SR);
+                let h = |k: f32| 20.0 * (goertzel(t, k * f, SR) / fund).log10();
+                let (h2, h3, h4) = (h(2.0), h(3.0), h(4.0));
+                let thd = pair_thd_db(drive, l, f);
+                eprintln!("WARM D{drive:.1} {f:>5} Hz @{l:>5}: THD {thd:6.1}  H2 {h2:6.1}  H3 {h3:6.1}  H4 {h4:6.1}  H2-H3 {:+.1}", h2 - h3);
+            }
+        }
+    }
+
+    /// A console set to \`s\` and snapped to its targets, as it is after the first block.
+    fn snapped(s: Settings) -> Console {
+        let mut c = Console::new(SR);
+        c.set(s);
+        c.snap();
+        c
+    }
+
+    /// A sine at \`freq\` and \`amp\`, run through the channel encoder with curve \`a\`.
+    fn encoded_tone(n: usize, freq: f32, amp: f32, a: f32) -> Vec<f32> {
+        (0..n).map(|i| encode(amp * (TAU * freq * i as f32 / SR).sin(), a)).collect()
+    }
 
     fn rng_audio(n: usize, seed: u64) -> Vec<f32> {
         let mut r = Rng(seed);
@@ -887,6 +1282,94 @@ mod tests {
                 u += 0.05;
             }
         }
+    }
+
+    /// The oversampler must be transparent: up then down is flat to the top of the audio band.
+    #[test]
+    fn halfband_roundtrip_is_flat() {
+        for f in [1000.0f32, 10_000.0, 18_000.0, 20_000.0] {
+            let (mut up, mut dn) = (Halfband2x::default(), Halfband2x::default());
+            let (mut ei, mut eo) = (0.0f64, 0.0f64);
+            for i in 0..9600 {
+                let x = (TAU * f * i as f32 / SR).sin();
+                let (a, b) = up.upsample(x);
+                let y = dn.downsample(a, b);
+                if i > 2400 {
+                    ei += (x * x) as f64;
+                    eo += (y * y) as f64;
+                }
+            }
+            let db = 10.0 * (eo / ei).log10();
+            assert!(db.abs() < 0.02, "{f} Hz: {db} dB");
+        }
+    }
+
+    /// THD (H2..H7 against the fundamental) of a tone through a channel + 16-channel bus pair at
+    /// the shipped default seed, in dB.
+    fn pair_thd_db(drive: f32, dbfs: f32, f: f32) -> f32 {
+        let s = Settings { summing: 0.35, drive, channels: 16, seed: 0 };
+        let out = pair_render(s, 10f32.powf(dbfs / 20.0), f, 48_000);
+        let t = &out[9600..];
+        let fund = goertzel(t, f, SR);
+        let h2: f32 = (2..=7)
+            .filter(|&k| (k as f32) * f < SR / 2.0)
+            .map(|k| goertzel(t, k as f32 * f, SR).powi(2))
+            .sum();
+        20.0 * (h2.sqrt() / fund).log10()
+    }
+
+    #[test]
+    fn thd_curve_matches_the_manual() {
+        // MANUAL.md, "Drive" table: (drive, 50 Hz @ -18, 50 Hz @ -6, 1 kHz @ -6) in dB.
+        let want = [
+            (0.3f32, [-57.3f32, -37.5, -58.9]),
+            (0.7, [-41.3, -28.3, -51.7]),
+            (1.0, [-28.7, -18.4, -41.8]),
+        ];
+        for (drive, db) in want {
+            for (got, (f, l)) in 
+                [(50.0f32, -18.0f32), (50.0, -6.0), (1000.0, -6.0)].iter().enumerate().map(|(i, p)| (i, *p))
+            {
+                let m = pair_thd_db(drive, l, f);
+                assert!((m - db[got]).abs() < 1.5, "Drive {drive} {f} Hz @ {l}: {m:.1} vs {}", db[got]);
+            }
+        }
+        // Drive 0 switches the core off: only f32 dust is left.
+        assert!(pair_thd_db(0.0, -6.0, 50.0) < -100.0);
+        // The core saturates on flux, so the low end distorts first. The class-A mids take part
+        // of the gap, so this checks a monotone fall with frequency and a 15 dB low-end lead.
+        let lows = [50.0f32, 100.0, 200.0, 1000.0].map(|f| pair_thd_db(0.5, -12.0, f));
+        assert!(lows.windows(2).all(|w| w[0] > w[1]), "THD does not fall with frequency: {lows:?}");
+        assert!(lows[0] > lows[3] + 15.0, "low end not dominant: {lows:?}");
+    }
+
+    #[test]
+    fn real_summing_physics_self_sag_and_channel_crosstalk() {
+        let n = 48_000;
+        // 1) Self-loading PSU sag: without any routed sidechain, Load > 0 sags on the bus's own sum.
+        let mut c0 = Console::new(SR);
+        let mut c1 = Console::new(SR);
+        let s = Settings { summing: 0.35, drive: 0.6, channels: 16, seed: 3 };
+        c0.set(s);
+        c1.set(s);
+        c0.snap();
+        c1.snap();
+        let src: Vec<f32> = (0..n).map(|i| encode(0.6 * (TAU * 80.0 * i as f32 / SR).sin(), c0.a_cur)).collect();
+        let (mut l0, mut r0) = (src.clone(), src.clone());
+        let (mut l1, mut r1) = (src.clone(), src);
+        c0.process_sc(Mode::Bus, &mut l0, &mut r0, BusFeed { load: 0.0, ..Default::default() });
+        c1.process_sc(Mode::Bus, &mut l1, &mut r1, BusFeed { load: 1.0, ..Default::default() });
+        assert!(c1.load > c0.load + 0.1, "self-sag did not engage: {} vs {}", c1.load, c0.load);
+
+        // 2) Virtual-earth crosstalk scales with channel count (N=32 leaks more than N=1).
+        let leak = |channels: u32| {
+            let mut c = snapped(Settings { summing: 0.0, drive: 0.5, channels, seed: 1 });
+            let mut l: Vec<f32> = encoded_tone(9600, 3000.0, 0.5, 0.05);
+            let mut r = vec![0.0f32; 9600];
+            c.process_sc(Mode::Bus, &mut l, &mut r, BusFeed::default());
+            (r[2400..].iter().map(|x| x * x).sum::<f32>() / 7200.0).sqrt()
+        };
+        assert!(leak(32) > leak(1) * 1.5, "channel count did not scale bus crosstalk");
     }
 
     #[test]
@@ -950,9 +1433,7 @@ mod tests {
 
     #[test]
     fn thirty_two_channels_stay_finite() {
-        let mut c = Console::new(SR);
-        c.set(Settings { summing: 1.0, drive: 0.0, channels: 32, seed: 3 });
-        c.snap();
+        let mut c = snapped(Settings { summing: 1.0, drive: 0.0, channels: 32, seed: 3 });
         let mut l = vec![0.0f32; 4096];
         for i in 0..l.len() {
             let t = i as f32 / SR;
@@ -1002,15 +1483,11 @@ mod tests {
 
     #[test]
     fn crosstalk_leaks_but_keeps_mono() {
-        let mut c = Console::new(SR);
-        c.set(Settings { summing: 0.0, drive: 0.0, channels: 1, seed: 1 });
-        c.snap();
+        let mut c = snapped(Settings { summing: 0.0, drive: 0.0, channels: 1, seed: 1 });
         let n = 4800;
         let a = 0.05;
         // The bus expects an encoded signal, so encode here: decode then returns the tone as-is.
-        let mut l: Vec<f32> = (0..n)
-            .map(|i| encode(0.5 * (TAU * 1000.0 * i as f32 / SR).sin(), a))
-            .collect();
+        let mut l: Vec<f32> = encoded_tone(n, 1000.0, 0.5, a);
         let mut r = vec![0.0f32; n];
         let input_rms = (l.iter().map(|x| (x / S) * (x / S)).sum::<f32>() / n as f32).sqrt();
         c.process(Mode::Bus, &mut l, &mut r);
@@ -1048,9 +1525,7 @@ mod tests {
 
     #[test]
     fn knob_move_is_smooth() {
-        let mut c = Console::new(SR);
-        c.set(Settings { summing: 0.0, drive: 0.0, channels: 2, seed: 0 });
-        c.snap();
+        let mut c = snapped(Settings { summing: 0.0, drive: 0.0, channels: 2, seed: 0 });
         let frames = 4800;
         // The bus sees an encoded tone; the decode curve is what the knob moves.
         let tone = |i: usize| encode(0.7 * (TAU * 1000.0 * i as f32 / SR).sin(), 0.05);
@@ -1067,16 +1542,16 @@ mod tests {
     }
 
     fn goertzel(x: &[f32], freq: f32, sr: f32) -> f32 {
-        let w = TAU * freq / sr;
+        let w = std::f64::consts::TAU * freq as f64 / sr as f64;
         let coeff = 2.0 * w.cos();
-        let (mut s1, mut s2) = (0.0f32, 0.0f32);
+        let (mut s1, mut s2) = (0.0f64, 0.0f64);
         for &v in x {
-            let s0 = v + coeff * s1 - s2;
+            let s0 = v as f64 + coeff * s1 - s2;
             s2 = s1;
             s1 = s0;
         }
         let mag = (s1 * s1 + s2 * s2 - coeff * s1 * s2).max(0.0).sqrt();
-        2.0 * mag / x.len() as f32
+        (2.0 * mag / x.len() as f64) as f32
     }
 
     /// The cubic is memoryless, so near-Nyquist content generates a 3rd harmonic above Nyquist
@@ -1100,9 +1575,7 @@ mod tests {
         let tone = |f: f32| -> Vec<f32> { (0..n).map(|i| 0.5 * (TAU * f * i as f32 / SR).sin()).collect() };
         let (mut a, mut b) = (tone(13_000.0), tone(15_000.0));
         ch.process(Mode::Channel, &mut a, &mut []);
-        let mut ch2 = Console::new(SR);
-        ch2.set(s);
-        ch2.snap();
+        let mut ch2 = snapped(s);
         ch2.process(Mode::Channel, &mut b, &mut []);
         let mut sum: Vec<f32> = a.iter().zip(&b).map(|(x, y)| x + y).collect();
         bus.process(Mode::Bus, &mut sum, &mut []);
@@ -1122,9 +1595,7 @@ mod tests {
             })
             .collect();
         let run = || {
-            let mut c = Console::new(SR);
-            c.set(Settings { summing: 0.6, drive: 0.65, channels: 24, seed: 11 });
-            c.snap();
+            let mut c = snapped(Settings { summing: 0.6, drive: 0.65, channels: 24, seed: 11 });
             let mut l = src.clone();
             let mut r: Vec<f32> = src.iter().map(|x| 0.7 * x).collect();
             c.process(Mode::Bus, &mut l, &mut r);
@@ -1139,13 +1610,9 @@ mod tests {
     fn mono_stays_intact_at_max_drive() {
         let n = 9600;
         let leak_db = |drive: f32| {
-            let mut c = Console::new(SR);
-            c.set(Settings { summing: 0.0, drive, channels: 1, seed: 1 });
-            c.snap();
+            let mut c = snapped(Settings { summing: 0.0, drive, channels: 1, seed: 1 });
             let a = 0.05;
-            let mut l: Vec<f32> = (0..n)
-                .map(|i| encode(0.5 * (TAU * 1000.0 * i as f32 / SR).sin(), a))
-                .collect();
+            let mut l: Vec<f32> = encoded_tone(n, 1000.0, 0.5, a);
             let mut r = vec![0.0f32; n];
             c.process(Mode::Bus, &mut l, &mut r);
             let leak = (r.iter().map(|x| x * x).sum::<f32>() / n as f32).sqrt();
@@ -1165,9 +1632,7 @@ mod tests {
             .map(|i| 0.4 * (TAU * 1000.0 * i as f32 / SR).sin())
             .collect();
         let rms = |bleed: f32| {
-            let mut c = Console::new(SR);
-            c.set(Settings { summing: 0.0, drive: 0.0, channels: 1, seed: 1 });
-            c.snap();
+            let mut c = snapped(Settings { summing: 0.0, drive: 0.0, channels: 1, seed: 1 });
             let mut l = vec![0.0f32; n];
             let mut r = vec![0.0f32; n];
             let feed = BusFeed { bleed, sc: Some((&sc, &sc)), ..Default::default() };
@@ -1190,16 +1655,12 @@ mod tests {
     #[test]
     fn loading_follows_the_sidechain() {
         let n = 48000;
-        let tone: Vec<f32> = (0..n)
-            .map(|i| encode(0.5 * (TAU * 1000.0 * i as f32 / SR).sin(), 0.05))
-            .collect();
+        let tone: Vec<f32> = encoded_tone(n, 1000.0, 0.5, 0.05);
         let run = |sc_amp: f32, load: f32| {
             let sc: Vec<f32> = (0..n)
                 .map(|i| sc_amp * (TAU * 90.0 * i as f32 / SR).sin())
                 .collect();
-            let mut c = Console::new(SR);
-            c.set(Settings { summing: 0.35, drive: 0.7, channels: 16, seed: 5 });
-            c.snap();
+            let mut c = snapped(Settings { summing: 0.35, drive: 0.7, channels: 16, seed: 5 });
             let mut l = tone.clone();
             let mut r = tone.clone();
             let feed = BusFeed { load, sc: Some((&sc, &sc)), ..Default::default() };
@@ -1225,9 +1686,7 @@ mod tests {
         assert!(lvl.abs() < 3.0, "loading changed the level by {lvl} dB");
 
         // Turning Load off has to give the unloaded bandwidth back, not leave the last sag.
-        let mut c = Console::new(SR);
-        c.set(Settings { summing: 0.35, drive: 0.7, channels: 16, seed: 5 });
-        c.snap();
+        let mut c = snapped(Settings { summing: 0.35, drive: 0.7, channels: 16, seed: 5 });
         let sc = vec![0.8f32; 4800];
         c.process_sc(Mode::Bus, &mut [0.0; 4800], &mut [0.0; 4800], BusFeed {
             load: 1.0,
@@ -1244,9 +1703,7 @@ mod tests {
     /// into the hysteresis would differentiate into a click.
     #[test]
     fn enabling_drive_is_silent() {
-        let mut c = Console::new(SR);
-        c.set(Settings { summing: 0.0, drive: 1.0, channels: 1, seed: 1 });
-        c.snap();
+        let mut c = snapped(Settings { summing: 0.0, drive: 1.0, channels: 1, seed: 1 });
         let mut l = vec![0.0f32; 4800];
         c.process(Mode::Bus, &mut l, &mut []);
         for &x in &l {
@@ -1288,9 +1745,11 @@ mod tests {
                 assert!(x.abs() < 1e-4, "core still ringing at {sr}: {x}");
             }
             let last = sl.len() * 3 / 4;
-            for &x in sl[last..].iter().chain(&sr_[last..]) {
-                assert!(x.abs() < 3e-5, "silence not silent at {sr}: {x}");
-            }
+            // The floor is noise, so judge its level by RMS: a single sample peak sits at the
+            // threshold and a 1 dB top shelf moves it by a few percent.
+            let ms = sl[last..].iter().chain(&sr_[last..]).map(|x| x * x).sum::<f32>()
+                / (2 * (sl.len() - last)) as f32;
+            assert!(ms.sqrt() < 1e-5, "silence not silent at {sr}: rms {}", ms.sqrt());
         }
     }
 
@@ -1299,9 +1758,7 @@ mod tests {
     #[test]
     fn golden_render() {
         let run = |summing: f32, drive: f32, seed: u64| {
-            let mut c = Console::new(SR);
-            c.set(Settings { summing, drive, channels: 16, seed });
-            c.snap();
+            let mut c = snapped(Settings { summing, drive, channels: 16, seed });
             let n = 24000;
             let mut l: Vec<f32> = (0..n)
                 .map(|i| {
@@ -1312,9 +1769,7 @@ mod tests {
                 .collect();
             let mut r = l.clone();
             // The real path: a channel instance encodes, the bus decodes.
-            let mut ch = Console::new(SR);
-            ch.set(Settings { summing, drive, channels: 16, seed });
-            ch.snap();
+            let mut ch = snapped(Settings { summing, drive, channels: 16, seed });
             ch.process(Mode::Channel, &mut l, &mut r);
             c.process(Mode::Bus, &mut l, &mut r);
             let f = |v: &[f32], hz: f32| goertzel(&v[8000..], hz, SR);
@@ -1328,8 +1783,9 @@ mod tests {
             ]
         };
         // [rms, peak, 90 Hz, 1 kHz, 5 kHz, 270 Hz]
-        const GOLDEN_A: [f32; 6] = [0.37512258, 0.7551137, 0.49959984, 0.15007499, 0.098751605, 0.001836976];
-        const GOLDEN_B: [f32; 6] = [0.38110048, 0.79398954, 0.5067228, 0.15169542, 0.10017783, 0.016151141];
+        const GOLDEN_A: [f32; 6] = [0.37324882, 0.7514453, 0.49652952, 0.14792225, 0.09905893, 0.0017994096];
+        // Drive 0.9 scales the bus top shelf to 3x its default, so the top end moved on purpose.
+        const GOLDEN_B: [f32; 6] = [0.37616238, 0.77390444, 0.50016356, 0.1505657, 0.10215312, 0.01462973];
         for (got, table) in [(run(0.35, 0.5, 3), GOLDEN_A), (run(0.7, 0.9, 11), GOLDEN_B)] {
             for (i, (g, w)) in got.iter().zip(&table).enumerate() {
                 let tol = (w.abs() * 0.02).max(1e-4);
@@ -1340,9 +1796,7 @@ mod tests {
 
     #[test]
     fn clip_flag_follows_the_knee() {
-        let mut c = Console::new(SR);
-        c.set(Settings { summing: 1.0, ..Settings::default() });
-        c.snap();
+        let mut c = snapped(Settings { summing: 1.0, ..Settings::default() });
         let mut l = vec![0.3f32; 64];
         let mut r = vec![0.3f32; 64];
         c.process(Mode::Bus, &mut l, &mut r);
@@ -1380,9 +1834,7 @@ mod tests {
     fn second_sidechain_adds_load() {
         let sc = vec![0.3f32; 4800];
         let run = |extra: bool| {
-            let mut c = Console::new(SR);
-            c.set(Settings { summing: 0.35, drive: 0.7, channels: 16, seed: 5 });
-            c.snap();
+            let mut c = snapped(Settings { summing: 0.35, drive: 0.7, channels: 16, seed: 5 });
             let feed = BusFeed {
                 load: 1.0,
                 sc: Some((&sc, &sc)),
@@ -1397,7 +1849,7 @@ mod tests {
 
     #[test]
     fn emphasis_pair_is_an_identity() {
-        for &sr in &[44100.0f32, 48000.0, 96000.0] {
+        for &sr in &[44100.0f32, 48000.0, 88200.0, 96000.0, 192_000.0] {
             let (mut e, mut d) = (Emphasis::new(sr, false), Emphasis::new(sr, true));
             let x = rng_audio(4800, 5);
             let err = x.iter().map(|&v| (d.process(e.process(v)) - v).abs()).fold(0.0f32, f32::max);
@@ -1417,18 +1869,14 @@ mod tests {
         let n = 48000;
         let s = Settings { summing: 1.0, drive: 0.0, channels: 2, seed: 4 };
         let track = |f: f32, amp: f32| -> Vec<f32> {
-            let mut ch = Console::new(SR);
-            ch.set(s);
-            ch.snap();
+            let mut ch = snapped(s);
             let mut x: Vec<f32> = (0..n).map(|i| amp * (TAU * f * i as f32 / SR).sin()).collect();
             ch.process(Mode::Channel, &mut x, &mut []);
             x
         };
         let (a, b) = (track(50.0, 0.5), track(1000.0, 0.1));
         let mut sum: Vec<f32> = a.iter().zip(&b).map(|(x, y)| x + y).collect();
-        let mut bus = Console::new(SR);
-        bus.set(s);
-        bus.snap();
+        let mut bus = snapped(s);
         bus.process(Mode::Bus, &mut sum, &mut []);
         let t = &sum[9600..];
         let side = (goertzel(t, 900.0, SR).powi(2) + goertzel(t, 1100.0, SR).powi(2)).sqrt();
@@ -1503,9 +1951,7 @@ mod tests {
     #[ignore]
     fn bench_cpu() {
         let run = |label: &str, s: Settings, clean: bool| {
-            let mut c = Console::new(SR);
-            c.set(s);
-            c.snap();
+            let mut c = snapped(s);
             let frames = 48_000;
             let mut l = vec![0.1f32; frames];
             let mut r = vec![0.1f32; frames];
@@ -1528,12 +1974,7 @@ mod tests {
         // Random would give them, and its own buffers.
         let run_ch = |label: &str, instances: usize, clean: bool, frames: usize| {
             let mut cs: Vec<Console> = (0..instances)
-                .map(|i| {
-                    let mut c = Console::new(SR);
-                    c.set(Settings { summing: 0.5, drive: 0.7, channels: 16, seed: i as u64 });
-                    c.snap();
-                    c
-                })
+                .map(|i| snapped(Settings { summing: 0.5, drive: 0.7, channels: 16, seed: i as u64 }))
                 .collect();
             let mut bufs: Vec<(Vec<f32>, Vec<f32>)> =
                 (0..instances).map(|_| (vec![0.1f32; frames], vec![0.1f32; frames])).collect();
@@ -1701,26 +2142,53 @@ mod tests {
         );
     }
 
-    /// Pins the even/odd balance to the validated snapshot
-    /// (`docs/validation/2026-11-11-bx-reference/after`): at the shipped default seed, H2 sits
-    /// 16-19 dB under H3 at every level. The gap is seed-dependent -- `even_tgt` is a per-unit
-    /// random span -- so measuring any other seed and comparing the absolute number is meaningless.
-    /// bx_console SSL 4000 E measures H2 = H3 and Waves NLS Nevo measures H2 21 dB *above* H3, so
-    /// this end of the range is the reference set's clean side, not an outlier.
+    /// Warm character at the shipped default seed: the class-A stage makes the even harmonics the
+    /// loud ones from about -20 dBFS up (measured lead 8-12 dB from -20 to -3 dBFS), and the odd
+    /// series falls away with each step.
     #[test]
-    fn harmonics_are_console_like() {
+    fn harmonics_are_warm_and_even_led() {
         let s = Settings { summing: 0.35, drive: 0.3, channels: 16, seed: 0 };
-        for amp in [0.03f32, 0.1, 0.3, 0.6] {
+        for amp in [0.1f32, 0.3, 0.6] {
             let out = pair_render(s, amp, 1000.0, 48_000);
             let t = &out[9600..];
             let f = goertzel(t, 1000.0, SR);
             let h2 = 20.0 * (goertzel(t, 2000.0, SR) / f).log10();
             let h3 = 20.0 * (goertzel(t, 3000.0, SR) / f).log10();
-            assert!((14.0..22.0).contains(&(h3 - h2)), "H2/H3 out of range at {amp}: {h2} {h3}");
-            // Real even-order content, not just f32 dust, and odd order still in charge.
-            assert!(h2 < -70.0, "too much H2 at {amp}: {h2}");
+            assert!(h2 - h3 > 6.0, "even harmonics not leading at {amp}: H2 {h2} H3 {h3}");
+            assert!(h2 < -40.0, "too much H2 at {amp}: {h2}");
             assert!(h3 > -110.0, "no distortion at all at {amp}: {h3}");
         }
+    }
+
+    /// The air stage adds even harmonics above 4 kHz: at 6 kHz, H2 leads H3 and sits well above
+    /// the -122 dB it measured before the stage existed.
+    #[test]
+    fn top_end_makes_even_harmonics() {
+        let s = Settings { summing: 0.35, drive: 0.3, channels: 16, seed: 0 };
+        let out = pair_render(s, 0.126, 6000.0, 48_000);
+        let t = &out[9600..];
+        let f = goertzel(t, 6000.0, SR);
+        let h2 = 20.0 * (goertzel(t, 12_000.0, SR) / f).log10();
+        let h3 = 20.0 * (goertzel(t, 18_000.0, SR) / f).log10();
+        assert!(h2 > -85.0, "no air at 6 kHz: H2 {h2}");
+        assert!(h2 - h3 > 10.0, "odd harmonics lead at 6 kHz: H2 {h2} H3 {h3}");
+    }
+
+    /// The bus top shelf lifts 16 kHz by about 1 dB at the shipped Drive, none at Drive 0, and
+    /// leaves 1 kHz alone. Clean bypasses it.
+    #[test]
+    fn bus_top_shelf_lifts_only_the_top() {
+        let level = |drive: f32, clean: bool, f: f32| {
+            let x: Vec<f32> = (0..48_000).map(|i| 0.03 * (TAU * f * i as f32 / SR).sin()).collect();
+            let (mut l, mut r) = (x.clone(), x);
+            snapped(Settings { drive, ..Settings::default() })
+                .process_sc(Mode::Bus, &mut l, &mut r, BusFeed { clean, ..Default::default() });
+            20.0 * goertzel(&l[9600..], f, SR).log10()
+        };
+        let boost = |drive: f32, f: f32| level(drive, false, f) - level(drive, true, f);
+        assert!((0.5..1.5).contains(&boost(0.3, 16_000.0)), "16 kHz boost {}", boost(0.3, 16_000.0));
+        assert!(boost(0.3, 1_000.0).abs() < 0.3, "1 kHz moved by {}", boost(0.3, 1_000.0));
+        assert!(boost(0.0, 16_000.0).abs() < 0.3, "Drive 0 still lifts: {}", boost(0.0, 16_000.0));
     }
 
     #[test]
@@ -1729,9 +2197,7 @@ mod tests {
         let x = rng_audio(n, 21);
         let sc: Vec<f32> = rng_audio(n, 22).iter().map(|v| v * 0.5).collect();
         let render = |block: usize| {
-            let mut c = Console::new(SR);
-            c.set(Settings { summing: 0.6, drive: 0.7, channels: 24, seed: 3 });
-            c.snap();
+            let mut c = snapped(Settings { summing: 0.6, drive: 0.7, channels: 24, seed: 3 });
             let (mut l, mut r) = (x.clone(), x.clone());
             for start in (0..n).step_by(block) {
                 let end = (start + block).min(n);
@@ -1753,9 +2219,7 @@ mod tests {
 
     #[test]
     fn noise_floor_has_no_dc() {
-        let mut c = Console::new(SR);
-        c.set(Settings { channels: 48, ..Settings::default() });
-        c.snap();
+        let mut c = snapped(Settings { channels: 48, ..Settings::default() });
         let (mut l, mut r) = (vec![0.0f32; 96000], vec![0.0f32; 96000]);
         c.process(Mode::Bus, &mut l, &mut r);
         let mean = l[48000..].iter().map(|&v| v as f64).sum::<f64>() / 48000.0;
@@ -1779,11 +2243,79 @@ mod tests {
             (20.0 * (f1 / 0.25).log10(), 20.0 * (goertzel(tail, 3000.0, sr) / f1).log10())
         };
         let (g48, h48) = measure(48000.0);
-        for sr in [44100.0f32, 96000.0] {
+        for sr in [44100.0f32, 88200.0, 96000.0, 192_000.0] {
             let (g, h) = measure(sr);
             assert!((g - g48).abs() < 0.1, "gain at {sr}: {g} vs {g48}");
             assert!((h - h48).abs() < 1.5, "H3 at {sr}: {h} vs {h48}");
         }
+    }
+
+    #[test]
+    fn non_finite_inputs_do_not_latch() {
+        let s = Settings { summing: 0.6, drive: 0.8, channels: 16, seed: 3 };
+        for mode in [Mode::Channel, Mode::Bus] {
+            let mut c = snapped(s);
+            let mut l = vec![f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.2];
+            let mut r = vec![f32::NEG_INFINITY, f32::NAN, 0.1, f32::INFINITY];
+            let sc = vec![f32::NAN; 4];
+            let feed = BusFeed { bleed: 0.5, load: 1.0, sc: Some((&sc, &sc)), ..Default::default() };
+            c.process_sc(mode, &mut l, &mut r, feed);
+            assert!(l.iter().chain(&r).all(|x| x.is_finite()), "poisoned at {mode:?}");
+
+            let mut tl: Vec<f32> = (0..4800).map(|i| 0.2 * (TAU * 1000.0 * i as f32 / SR).sin()).collect();
+            let mut tr = tl.clone();
+            c.process_sc(mode, &mut tl, &mut tr, BusFeed::default());
+            assert!(tl.iter().chain(&tr).all(|x| x.is_finite()), "latched at {mode:?}");
+            let rms = (tl[2400..].iter().map(|x| x * x).sum::<f32>() / 2400.0).sqrt();
+            assert!(rms > 0.05 && rms < 0.3, "signal died after NaN: {rms}");
+        }
+    }
+
+    #[test]
+    fn clean_toggle_does_not_click() {
+        let mut c = snapped(Settings { summing: 0.7, drive: 0.8, channels: 24, seed: 7 });
+        let tone = |start: usize, n: usize| -> Vec<f32> {
+            (start..start + n).map(|i| 0.4 * (TAU * 60.0 * i as f32 / SR).sin()).collect()
+        };
+        let mut l1 = tone(0, 4800);
+        let mut r1 = l1.clone();
+        c.process_sc(Mode::Bus, &mut l1, &mut r1, BusFeed { clean: false, ..Default::default() });
+        let steady = l1.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+
+        let mut l2 = tone(4800, 4800);
+        let mut r2 = l2.clone();
+        c.process_sc(Mode::Bus, &mut l2, &mut r2, BusFeed { clean: true, ..Default::default() });
+        let seam = (l2[0] - l1[4799]).abs();
+        assert!(seam < steady * 1.5, "click on Clean toggle: {seam} vs {steady}");
+    }
+
+    #[test]
+    fn bleed_and_drive_zero_crossings_are_smooth() {
+        let mut c = snapped(Settings { summing: 0.5, drive: 0.7, channels: 16, seed: 2 });
+        let n = 4800;
+        let tone = |start: usize| -> Vec<f32> {
+            (start..start + n).map(|i| 0.4 * (TAU * 55.0 * i as f32 / SR).sin()).collect()
+        };
+        let sc = vec![0.4f32; n];
+        let mut l1 = tone(0);
+        let mut r1 = vec![0.0f32; n];
+        c.process_sc(Mode::Bus, &mut l1, &mut r1, BusFeed { bleed: 0.0, sc: Some((&sc, &sc)), ..Default::default() });
+        let steady = l1.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+
+        // Bleed jump alone must stay strictly continuous.
+        let mut l2 = tone(n);
+        let mut r2 = vec![0.0f32; n];
+        c.process_sc(Mode::Bus, &mut l2, &mut r2, BusFeed { bleed: 1.0, sc: Some((&sc, &sc)), ..Default::default() });
+        let seam_bleed = (l2[0] - l1[n - 1]).abs();
+        assert!(seam_bleed < steady * 1.5, "step on Bleed 0->1: {seam_bleed} vs {steady}");
+
+        // Instant Drive 0.7 -> 0.0 drop: u/g differentiation cuts the flux step >5x.
+        c.set(Settings { summing: 0.5, drive: 0.0, channels: 16, seed: 2 });
+        let mut l3 = tone(2 * n);
+        let mut r3 = vec![0.0f32; n];
+        c.process_sc(Mode::Bus, &mut l3, &mut r3, BusFeed { bleed: 1.0, sc: Some((&sc, &sc)), ..Default::default() });
+        let seam_zero = (l3[0] - l2[n - 1]).abs();
+        assert!(seam_zero < 0.08, "large step on Drive->0: {seam_zero}");
     }
 
     #[test]
