@@ -135,6 +135,7 @@ With nothing routed, both are completely inert and the buffers the host hands us
 | Curve pair null (encode → decode) | −178 dBFS |
 | One track through the plugin, Clean | < 10⁻⁶ (−120 dB) |
 | THD at defaults, 50 Hz / 1 kHz @ −18 dBFS | −59 / −84 dB |
+| H2 under H3 at the default unit, −30 to −4 dBFS | 16 to 19 dB |
 | Frequency response at defaults, 32 Hz / 20 kHz | −0.2 / −0.25 dB |
 | IMD (SMPTE 60 Hz + 7 kHz) at defaults | −43 dB |
 | Alias spur, 15 kHz @ −6 dBFS | −95 dBc |
@@ -144,7 +145,9 @@ With nothing routed, both are completely inert and the buffers the host hands us
 | Output identical at any host block size (1 / 64 / 4096) | yes |
 | 1 kHz gain across 44.1 / 48 / 96 kHz (Drive 70 %), and H3 within 1.5 dB | within 0.1 dB |
 | Latency | 0 samples |
-| CPU, 32-channel bus instance | ~0.8 % of one core |
+| CPU, 32-channel bus instance | ~0.43 % of one core |
+| CPU, 1 channel instance | ~0.06 % of one core |
+| CPU, 100-track session (100 channels + 1 bus) | ~7 % of one core |
 
 How these were measured, and how bx_console compares on the same host, is in
 `docs/validation/2026-11-11-bx-reference/`.

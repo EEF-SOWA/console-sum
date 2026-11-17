@@ -25,6 +25,11 @@ cp -R target/bundled/console_sum.vst3 ~/Library/Audio/Plug-Ins/VST3/
 cp -R target/bundled/console_sum.clap ~/Library/Audio/Plug-Ins/CLAP/
 ```
 
+Measure the DSP (ignored by default; prints gain, H2, H3, DC, aliasing):
+`cargo test --release --lib -- --ignored bench_table --nocapture`.
+To compare against the reference plugins, re-run `tools/measure.py` and diff against
+`docs/validation/2026-11-11-bx-reference/`.
+
 Requires a stable Rust toolchain. `nih_plug` is pinned to a git revision.
 
 ## Layout
