@@ -65,7 +65,7 @@ For a nearly transparent bus like bx_console's (harmonics under −100 dBc), use
 
 ### Channels (1–48)
 How many tracks you are summing. With **Auto** on, the bus uses the number of Channel instances
-alive in the session (all buses together); with no Channel instance, or Auto off, the knob is
+alive in the session (all buses together); with no Channel instance, or Auto off, the lamp panel is
 used. Set it by hand on sub-buses. It sets three
 things on the bus: the summing amplifier's bandwidth, the drive that many channels would put on the
 core, and the noise floor those channels would contribute. It is a character control. Set it to

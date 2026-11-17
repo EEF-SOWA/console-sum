@@ -373,8 +373,6 @@ fn draw_bus_utilities(
     let live = link::SHARED.channels();
     let auto_active = params.auto_ch.value() && live > 0;
     let live_clamped = live.clamp(1, 48) as i32;
-    let live_norm = params.channels.preview_normalized(live_clamped);
-    let live_text = format!("{live} ch");
     let ch_badge = if auto_active {
         Some(("AUTO", theme::LED_GREEN))
     } else if params.auto_ch.value() {
@@ -390,7 +388,7 @@ fn draw_bus_utilities(
 
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            widgets::rotary_knob(
+            widgets::led_channel_panel(
                 ui,
                 setter,
                 &params.channels,
@@ -402,11 +400,11 @@ fn draw_bus_utilities(
                     bipolar: false,
                     unity_norm: None,
                     enabled: !auto_active,
-                    override_norm: auto_active.then_some(live_norm),
-                    override_text: auto_active.then_some(live_text.as_str()),
+                    override_norm: None,
+                    override_text: None,
                 },
+                if auto_active { live_clamped } else { params.channels.value() },
                 util_w,
-                |_| {},
             );
             ui.add_space(gap);
             widgets::rotary_knob(

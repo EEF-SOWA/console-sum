@@ -1,6 +1,6 @@
 use std::f32::consts::TAU;
 
-use nih_plug::prelude::{BoolParam, EnumParam, Param, ParamSetter};
+use nih_plug::prelude::{BoolParam, EnumParam, IntParam, Param, ParamSetter};
 use nih_plug_egui::egui::{
     self, emath, pos2, vec2, Align2, Color32, FontId, Key, Mesh, Painter, Pos2, Rect, Response,
     Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui,
@@ -434,6 +434,64 @@ pub fn pill_toggle(
         set(setter, param, !on);
     }
     resp
+}
+
+/// Channel count as a lamp matrix: 48 lamps in 8 by 6, lit up to the count. Click or drag to set.
+pub fn led_channel_panel(
+    ui: &mut Ui,
+    setter: &ParamSetter,
+    param: &IntParam,
+    opts: KnobOptions<'_>,
+    shown: i32,
+    cell_w: f32,
+) {
+    const COLS: i32 = 8;
+    const ROWS: i32 = 6;
+    const LAMPS: i32 = COLS * ROWS;
+    const PITCH_Y: f32 = 9.5;
+    let (cell, _) = ui.allocate_exact_size(vec2(cell_w, 92.0), Sense::hover());
+    let pitch_x = (cell_w / COLS as f32).floor();
+    let grid = Rect::from_min_size(
+        pos2(cell.center().x - pitch_x * COLS as f32 * 0.5, cell.top() + 22.0),
+        vec2(pitch_x * COLS as f32, PITCH_Y * ROWS as f32),
+    );
+    let hit_id = ui.make_persistent_id(opts.label).with(cell.left().to_bits());
+    let resp = ui.interact(
+        grid.expand(2.0),
+        hit_id,
+        if opts.enabled { Sense::click_and_drag() } else { Sense::hover() },
+    );
+    if resp.drag_started() || resp.clicked() {
+        setter.begin_set_parameter(param);
+    }
+    if resp.dragged() || resp.clicked() {
+        if let Some(p) = resp.interact_pointer_pos() {
+            let col = ((p.x - grid.left()) / pitch_x).floor().clamp(0.0, (COLS - 1) as f32) as i32;
+            let row = ((p.y - grid.top()) / PITCH_Y).floor().clamp(0.0, (ROWS - 1) as f32) as i32;
+            setter.set_parameter(param, (row * COLS + col + 1).clamp(1, LAMPS));
+        }
+    }
+    if resp.drag_stopped() || resp.clicked() {
+        setter.end_set_parameter(param);
+    }
+    if ui.is_rect_visible(cell) {
+        let p = ui.painter();
+        let font = theme::font_silk(theme::FS_CAPTION + 0.5);
+        silkscreen_text(p, pos2(cell.left() + 2.0, cell.top() + 4.0), Align2::LEFT_TOP, opts.label, font, theme::TEXT_DIM);
+        if let Some((text, color)) = opts.badge {
+            let font = theme::font_silk(theme::FS_CAPTION);
+            silkscreen_text(p, pos2(cell.right() - 2.0, cell.top() + 4.0), Align2::RIGHT_TOP, text, font, color);
+        }
+        for row in 0..ROWS {
+            for col in 0..COLS {
+                let center = pos2(grid.left() + (col as f32 + 0.5) * pitch_x, grid.top() + (row as f32 + 0.5) * PITCH_Y);
+                draw_jewel_led(p, center, 2.6, row * COLS + col < shown, opts.accent);
+            }
+        }
+        let font = theme::font_silk_bold(theme::FS_CAPTION);
+        silkscreen_text(p, pos2(cell.center().x, cell.top() + 84.0), Align2::CENTER_CENTER, &format!("{shown} ch"), font, theme::TEXT);
+    }
+    focus_ring(ui, &resp);
 }
 
 fn handle_knob_input<P: Param>(
