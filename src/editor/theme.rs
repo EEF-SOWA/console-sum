@@ -28,8 +28,8 @@ pub const VU_FACE_EDGE: Color32 = Color32::from_rgb(66, 69, 76);
 pub const VU_INK: Color32 = Color32::from_rgb(232, 232, 228);
 pub const VU_RED: Color32 = Color32::from_rgb(255, 84, 70);
 
-/// Red LED: the one saturated colour, used for lit and selected states.
-pub const ACCENT: Color32 = Color32::from_rgb(232, 64, 52);
+/// Mint blue lamp: the one saturated colour, used for lit and selected states.
+pub const ACCENT: Color32 = Color32::from_rgb(44, 232, 205);
 /// Green lamp for secondary states.
 pub const LED_GREEN: Color32 = Color32::from_rgb(120, 220, 96);
 pub const RED: Color32 = Color32::from_rgb(255, 84, 70);
@@ -149,5 +149,7 @@ mod tests {
         assert!(contrast(CONTROL_BORDER, TRACK_BG) >= 3.0, "control border on track");
         assert!(contrast(VU_INK, VU_FACE) >= 4.5, "vu ink on face");
         assert!(contrast(VU_RED, VU_FACE) >= 4.5, "vu red on face");
+        assert!(contrast(ACCENT, PANEL_BG) >= 4.5, "accent on panel");
+        assert!(contrast(ACCENT, TRACK_BG) >= 4.5, "accent on track");
     }
 }

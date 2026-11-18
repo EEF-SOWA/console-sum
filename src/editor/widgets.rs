@@ -786,10 +786,32 @@ pub fn rotary_knob<P: Param<Plain = f32>>(
         // Specular glint on the lit shoulder.
         let glint = center + vec2(LIGHT_X, LIGHT_Y) * cap_r * 0.55;
         fill_radial_bloom(p, glint, cap_r * 0.34, Color32::from_white_alpha(44), Color32::TRANSPARENT);
+        // Knurled skirt: fine flutes around the rim, as on a machined console knob.
+        for i in 0..44 {
+            let a = i as f32 / 44.0 * TAU;
+            let d = vec2(a.sin(), -a.cos());
+            let col = if i % 2 == 0 {
+                Color32::from_black_alpha(120)
+            } else {
+                Color32::from_white_alpha(28)
+            };
+            p.line_segment(
+                [center + d * (cap_r - 1.6), center + d * (cap_r - 4.4)],
+                Stroke::new(0.9_f32, col),
+            );
+        }
+        // Anodised collar between the skirt and the cap top.
+        p.circle_stroke(center, cap_r - 5.0, Stroke::new(0.8_f32, Color32::from_white_alpha(16)));
+        p.circle_stroke(center, cap_r - 5.6, Stroke::new(0.8_f32, Color32::from_black_alpha(90)));
 
         // White pointer on the cap.
         let dir = dial_dir(norm);
         let ptr = if opts.enabled { theme::TEXT } else { theme::TEXT_MUTED };
+        // Recessed slot under the pointer, then the printed line on top.
+        p.line_segment(
+            [center + dir * (cap_r * 0.26), center + dir * (cap_r * 0.90)],
+            Stroke::new(if hero { 3.4_f32 } else { 2.6_f32 }, Color32::from_black_alpha(110)),
+        );
         p.line_segment(
             [center + dir * (cap_r * 0.30), center + dir * (cap_r * 0.86)],
             Stroke::new(if hero { 2.4_f32 } else { 1.8_f32 }, ptr),
