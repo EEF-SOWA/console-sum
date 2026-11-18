@@ -82,18 +82,20 @@ Which console the bus behaves like: **Neutral** (the original Console Sum), **Ne
 **Harrison** or **Dangerous**. Step through them with `<` `>` at the top of a Bus instance. The cubic
 pair is the same in every model, so the channels never need to know; only the bus changes.
 
-| Model | THD, 1 kHz -2 dBFS, Drive 30 % | Lean | What changes |
+| Model | THD, 1 kHz -2 dBFS, Drive 30 % | Pushed: 100 Hz -2 dBFS, Drive 100 % | What changes |
 |---|---|---|---|
-| Neutral | -51.5 dB | even | the original voicing |
-| Neve | -63.7 dB | even | transformer core, low end first, a little noisier |
-| SSL | -90.0 dB | odd | almost no core, quiet, slightly band-limited |
-| API | -74.0 dB | odd | lighter core, steeper bass corner, more low-end crosstalk |
-| Harrison | -79.0 dB | even | mild core, low crosstalk |
-| Dangerous | -86.2 dB | odd | almost no core, flat to 50 kHz, lowest crosstalk |
+| Neutral | -51.5 dB | -17.8 dB, lean varies per unit | the original voicing |
+| Neve | -63.9 dB | -33.5 dB, even | transformer core, low end first, a little noisier |
+| SSL | -90.1 dB | -40.6 dB, odd | almost no core, quiet, slightly band-limited |
+| API | -74.1 dB | -25.2 dB, odd | core into a transformer, steeper bass corner |
+| Harrison | -78.6 dB | -33.7 dB, even | mild core, low crosstalk |
+| Dangerous | -84.4 dB | -38.2 dB, even | almost no core, flat to 50 kHz, lowest crosstalk |
 
-The THD figures match each console's published spec at 0 dBu-ish levels; Drive pushes every model
-harder. The even/odd lean is a design choice, because no source publishes the harmonic order of these
-desks. Sources: `docs/2026-11-18-console-model-targets.md`.
+The 1 kHz figures match each console's published spec within 2 dB. The pushed lean holds on every unit
+(seed). At normal level the cleanest models (SSL, API) can lean either way, because there the tiny
+per-unit tolerances of the channels are as loud as the console itself. The even/odd lean is a design
+choice: only the Dangerous Harmonics circuit has a published lean. Neve pushed is about 10 dB hotter
+than the Rupert Neve 5059 Silk maximum, so Drive keeps its range. Sources: `docs/2026-11-18-console-model-targets.md`.
 
 ### Mode
 `Channel` for track inserts, `Bus` for the mix bus. One plugin, two signal paths.

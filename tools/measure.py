@@ -47,7 +47,7 @@ class Ours:
     """Channel instance per track, linear DAW sum, one Bus instance."""
 
     def __init__(self, n=1, **bus):
-        common = {"link": False, "auto": False}
+        common = {"auto": False}
         self.ch = [load(OURS, {**common, "mode": "Channel", "random": float(i)}) for i in range(n)]
         self.bus = load(OURS, {**common, "mode": "Bus", **bus})
         self.name = "console_sum"

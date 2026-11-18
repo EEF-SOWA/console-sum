@@ -10,7 +10,7 @@ SR = 48000
 # because pedalboard writes a plain 0-1 value from the number it is given.
 SETTINGS = {
     "summing": 62, "drive": 70, "bleed": 50, "load": 40, "channels_ch": 24, "random": 4096,
-    "mode": "Bus", "output_db": 3.0, "fader_db": -6.0, "link": False, "auto": False,
+    "mode": "Bus", "model": "API", "output_db": 3.0, "fader_db": -6.0, "auto": False,
 }
 
 t = np.arange(SR) / SR
