@@ -45,10 +45,20 @@ pub const FS_CAPTION: f32 = 12.0;
 pub const FS_LABEL: f32 = 13.0;
 pub const FS_VALUE: f32 = 16.0;
 
-/// Knob cap tops, coded by function as on a Neve 8078 or SSL Bus+: red level, blue amount, steel aux.
-pub const CAP_LEVEL: Color32 = Color32::from_rgb(196, 58, 50);
-pub const CAP_AMOUNT: Color32 = Color32::from_rgb(52, 104, 190);
-pub const CAP_AUX: Color32 = Color32::from_rgb(98, 102, 110);
+/// Knob cap tops per model, coded by function: (level, amount, aux).
+/// Neve and SSL follow their desks (Neve red/blue, SSL Bus+ black and orange, API blue anodised,
+/// Dangerous brushed silver). Harrison's colours are a design choice: no source was found.
+pub fn caps(model: crate::Model) -> (Color32, Color32, Color32) {
+    use crate::Model::*;
+    let steel = Color32::from_rgb(98, 102, 110);
+    match model {
+        Neutral | Neve => (Color32::from_rgb(196, 58, 50), Color32::from_rgb(52, 104, 190), steel),
+        Ssl => (Color32::from_rgb(206, 112, 40), Color32::from_rgb(30, 31, 34), steel),
+        Api => (Color32::from_rgb(196, 58, 50), Color32::from_rgb(40, 92, 210), Color32::from_rgb(168, 172, 180)),
+        Harrison => (Color32::from_rgb(208, 172, 60), Color32::from_rgb(70, 140, 95), steel),
+        Dangerous => (Color32::from_rgb(172, 176, 184), Color32::from_rgb(172, 176, 184), Color32::from_rgb(60, 62, 66)),
+    }
+}
 
 /// Smallest hit height for any control.
 pub const HIT: f32 = 32.0;

@@ -58,6 +58,44 @@ const SILK_LO_HZ: f32 = 1600.0;
 const SILK_HI_HZ: f32 = 4200.0;
 const WARM_SILK: f32 = 2.0;
 
+/// What sets one console model apart, all on the bus side: the cubic pair and the pre-emphasis
+/// are shared, so a channel and a bus instance always agree whatever the model.
+/// Targets and sources: docs/2026-11-18-console-model-targets.md.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModelProfile {
+    /// Transformer core field, times the Neutral value. Low means a transformerless bus.
+    pub core: f32,
+    /// Class-A, air and silk drive, times the Neutral value.
+    pub warm: f32,
+    /// Class-A bias, times the Neutral value: high leads with even harmonics, low with odd.
+    pub bias: f32,
+    /// Bus top shelf, times the Neutral +1 dB.
+    pub tone: f32,
+    /// Summing-amp bandwidth, times the Neutral corner.
+    pub bw: f32,
+    /// Low-end corner of the transformer's DC blocker, Hz.
+    pub lf_hz: f32,
+    /// Noise floor and crosstalk offsets from Neutral, dB.
+    pub noise_db: f32,
+    pub ct_db: f32,
+}
+
+/// Neutral, Neve, SSL, API, Harrison, Dangerous. Neutral is the original console, bit for bit.
+/// The even/odd lean (bias) is a design choice: no source gives the harmonic order of these desks.
+pub const PROFILES: [ModelProfile; 6] = [
+    ModelProfile { core: 1.0, warm: 1.0, bias: 1.0, tone: 1.0, bw: 1.0, lf_hz: 5.0, noise_db: 0.0, ct_db: 0.0 },
+    // Neve: transformers in and out, LF saturation first, even-led, rising top, -0.5 dB at 20 kHz.
+    ModelProfile { core: 0.3, warm: 0.45, bias: 1.2, tone: 0.5, bw: 0.5, lf_hz: 5.0, noise_db: 3.0, ct_db: 0.0 },
+    // SSL: transformerless, very clean at level, odd-led, quiet, slightly band-limited.
+    ModelProfile { core: 0.08, warm: 0.1, bias: 0.05, tone: 0.0, bw: 0.6, lf_hz: 12.0, noise_db: 1.0, ct_db: -20.0 },
+    // API: 2520 into an output transformer, lighter core than Neve, odd-led punch, steeper bass corner.
+    ModelProfile { core: 0.5, warm: 0.25, bias: 0.1, tone: 0.0, bw: 1.0, lf_hz: 18.0, noise_db: -4.0, ct_db: 6.0 },
+    // Harrison: switchable Jensen on the bus, mild and even-led.
+    ModelProfile { core: 0.15, warm: 0.12, bias: 2.5, tone: 0.3, bw: 1.0, lf_hz: 8.0, noise_db: 0.0, ct_db: -10.0 },
+    // Dangerous: transformerless, flat to 50 kHz, very low crosstalk.
+    ModelProfile { core: 0.1, warm: 0.06, bias: 3.0, tone: 0.0, bw: 3.0, lf_hz: 2.0, noise_db: 0.0, ct_db: -34.0 },
+];
+
 /// Asymmetric soft clip with unity small-signal gain. The bias gives even harmonics, and k sets
 /// how far into the curve the stage is driven, so richness grows with level.
 #[inline]
@@ -718,6 +756,8 @@ pub struct Console {
     clipped: bool,
     /// Highest bus input peak relative to `knee.y` since the last `take_peak_ratio`.
     peak_ratio: f32,
+    /// Console model, an index into `PROFILES`.
+    profile: ModelProfile,
 }
 
 impl Console {
@@ -730,6 +770,7 @@ impl Console {
             knee: Knee::default(),
             sm: 1.0,
             eq_key: (u64::MAX, 0.0),
+            profile: PROFILES[0],
             eq: [Tolerance::default(); 2],
             eq_old: [Tolerance::default(); 2],
             emph: [Emphasis::default(); 2],
@@ -791,9 +832,15 @@ impl Console {
         self.snap();
     }
 
+    /// Selects the console model; takes effect at the next `set`. Out-of-range indices are Neutral.
+    pub fn set_model(&mut self, model: usize) {
+        self.profile = PROFILES.get(model).copied().unwrap_or(PROFILES[0]);
+    }
+
     /// Everything derived from the knob positions and the seed. Called once per block.
     pub fn set(&mut self, s: Settings) {
         self.settings = s;
+        let p = self.profile;
         // Quantized so a channel instance and the bus instance always agree on `a`.
         let k = (clamp01(s.summing) * 32.0).round() / 32.0;
         self.a_tgt = 0.05 + 0.30 * k * k;
@@ -802,7 +849,7 @@ impl Console {
         let drive = clamp01(s.drive);
 
         self.drive_tgt = if drive > 1e-4 { 1.0 } else { 0.0 };
-        self.tone_tgt = drive / TONE_DRIVE_REF;
+        self.tone_tgt = drive / TONE_DRIVE_REF * p.tone;
         let trans_os = self.sr < 88200.0;
         let trans_sr = if trans_os { self.sr * 2.0 } else { self.sr };
 
@@ -816,10 +863,11 @@ impl Console {
             // 4 Hz +-20%: how much of the low end the core actually sees.
             let corner = 4.0 * (0.8 + 0.4 * r1);
             t.alpha = (-TAU * corner / trans_sr).exp();
-            t.dc.r = (-TAU as f64 * 5.0 / trans_sr as f64).exp();
+            t.dc.r = (-TAU as f64 * p.lf_hz as f64 / trans_sr as f64).exp();
             // sqrt(N) on the drive: more channels loaded on the virtual earth, more V-Gain.
             // Normalized so 16 channels is the reference.
             t.g_tgt = FLUX_SCALE
+                * p.core
                 * (1.0 - t.alpha)
                 * 10f32.powf((drive - 0.3) * DRIVE_DB_PER_UNIT / 20.0)
                 * (1.0 + 0.35 * n.sqrt())
@@ -827,8 +875,8 @@ impl Console {
             // Real cores are never perfectly symmetric; sign and size differ per unit. At the
             // unit. The class-A stage carries most of the warm H2 now; this only skews the iron.
             t.even_tgt = (r2 - 0.5) * 2.0;
-            t.warm_k_tgt = WARM_K0 + WARM_K1 * drive;
-            t.warm_b = WARM_BIAS * (2.0 * rand01(&mut h) - 1.0);
+            t.warm_k_tgt = (WARM_K0 + WARM_K1 * drive) * p.warm;
+            t.warm_b = WARM_BIAS * p.bias * (2.0 * rand01(&mut h) - 1.0);
             t.lo.a = OnePole::coef(WARM_LOW_HZ, trans_sr);
             t.band.a = OnePole::coef(WARM_BAND_HZ, trans_sr);
             t.band2.a = t.band.a;
@@ -845,17 +893,17 @@ impl Console {
 
         // Closed-loop bandwidth of the summing amp falls as channels load the virtual earth:
         // ~100 kHz at 16 channels (-0.2 dB at 20 kHz), ~43 kHz at 48.
-        self.fc_base = 300_000.0 / (1.0 + n / 8.0);
+        self.fc_base = 300_000.0 * p.bw / (1.0 + n / 8.0);
         self.update_bw();
 
         // Virtual-earth noise gain scales with channel count (1 + N/16, normalized at N=16),
         // so more stems on the bus open up more capacitive L/R bus-bar crosstalk.
         let ct_n = (0.5 + 0.5 * (n / 16.0).sqrt()).clamp(0.5, 1.4);
-        self.ct_tgt = 10f32.powf((CT_DB_MIN + (CT_DB_MAX - CT_DB_MIN) * drive) / 20.0) * ct_n;
+        self.ct_tgt = 10f32.powf((CT_DB_MIN + (CT_DB_MAX - CT_DB_MIN) * drive + p.ct_db) / 20.0) * ct_n;
 
         // Measured RMS: about -120 dBFS for one channel, -108 for 16. Design target: a quiet bus
         // with +4 dBu at -18 dBFS, well under bx_console's default V-Gain (-90 to -100).
-        self.noise_tgt = 10f32.powf((-108.0 + 10.0 * n.log10()) / 20.0);
+        self.noise_tgt = 10f32.powf((-108.0 + 10.0 * n.log10() + p.noise_db) / 20.0);
         self.bus_settled = false;
 
         if self.eq_key != (s.seed, self.sr) {
@@ -2421,5 +2469,116 @@ mod tests {
         c.process(Mode::Channel, &mut l2, &mut []);
         let step = l2.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
         assert!(step < steady * 1.5, "click on seed change: {step} vs {steady}");
+    }
+
+    /// Channel + bus pair through one console model.
+    fn model_render(model: usize, s: Settings, amp: f32, f: f32) -> Vec<f32> {
+        let (mut ch, mut bus) = (Console::new(SR), Console::new(SR));
+        bus.set_model(model);
+        ch.set(s);
+        bus.set(s);
+        ch.snap();
+        bus.snap();
+        let mut l: Vec<f32> = (0..48_000).map(|i| amp * (TAU * f * i as f32 / SR).sin()).collect();
+        let mut r = l.clone();
+        ch.process(Mode::Channel, &mut l, &mut r);
+        bus.process(Mode::Bus, &mut l, &mut r);
+        l
+    }
+
+    /// (THD, H2, H3) in dB of a tone through one model at the shipped seed and 16 channels.
+    fn model_thd(model: usize, drive: f32, dbfs: f32, f: f32) -> (f32, f32, f32) {
+        let s = Settings { drive, ..Settings::default() };
+        let out = model_render(model, s, 10f32.powf(dbfs / 20.0), f);
+        let t = &out[9600..];
+        let fund = goertzel(t, f, SR);
+        let h = |k: usize| goertzel(t, k as f32 * f, SR);
+        let all: f32 = (2..=7).filter(|&k| k as f32 * f < SR / 2.0).map(|k| h(k).powi(2)).sum();
+        let db = |v: f32| 20.0 * (v / fund).max(1e-12).log10();
+        (db(all.sqrt()), db(h(2)), db(h(3)))
+    }
+
+    /// Model tuning table. Run with
+    /// `cargo test --release --lib -- --ignored model_table --nocapture`.
+    #[test]
+    #[ignore]
+    fn model_table() {
+        for (m, name) in ["Neutral", "Neve", "SSL", "API", "Harrison", "Dangerous"].iter().enumerate() {
+            let (t1k, h2, h3) = model_thd(m, 0.3, -2.0, 1000.0);
+            let (t50, ..) = model_thd(m, 0.3, -6.0, 50.0);
+            let (tpush, p2, p3) = model_thd(m, 1.0, -6.0, 100.0);
+            let resp = |f: f32| {
+                let out = model_render(m, Settings::default(), 0.03, f);
+                20.0 * (goertzel(&out[9600..], f, SR) / (0.03 * 19200.0)).log10()
+            };
+            println!(
+                "{name:9} 1k@-2 THD {t1k:6.1} H2 {h2:6.1} H3 {h3:6.1} | 50Hz@-6 {t50:6.1} | push 100Hz {tpush:6.1} (H2 {p2:6.1} H3 {p3:6.1}) | 30Hz {:5.2} 20k {:5.2}",
+                resp(30.0) - resp(1000.0),
+                resp(20_000.0) - resp(1000.0)
+            );
+        }
+    }
+
+    /// Each model lands on its published 1 kHz THD target (docs/2026-11-18-console-model-targets.md)
+    /// and keeps its even or odd lean; Neutral stays the original console.
+    #[test]
+    fn models_hit_their_targets() {
+        // (model, THD target at 1 kHz -2 dBFS, Drive 30 %, even-led?)
+        for (m, want, even) in [(1, -63.0, true), (2, -90.0, false), (3, -74.0, false), (4, -80.0, true), (5, -86.0, false)] {
+            let (thd, h2, h3) = model_thd(m, 0.3, -2.0, 1000.0);
+            assert!((thd - want).abs() < 2.0, "model {m}: THD {thd:.1} vs {want}");
+            assert_eq!(h2 > h3, even, "model {m}: H2 {h2:.1} H3 {h3:.1}");
+        }
+        let s = Settings::default();
+        let a = model_render(0, s, 0.5, 440.0);
+        let mut c = (Console::new(SR), Console::new(SR));
+        c.0.set(s);
+        c.1.set(s);
+        c.0.snap();
+        c.1.snap();
+        let mut l: Vec<f32> = (0..48_000).map(|i| 0.5 * (TAU * 440.0 * i as f32 / SR).sin()).collect();
+        let mut r = l.clone();
+        c.0.process(Mode::Channel, &mut l, &mut r);
+        c.1.process(Mode::Bus, &mut l, &mut r);
+        assert_eq!(a, l, "Neutral changed the original console");
+    }
+
+    /// Every model stays finite and bounded at full scale with everything pushed, and Clean
+    /// still nulls one channel whatever the model.
+    #[test]
+    fn every_model_is_safe_and_clean_still_nulls() {
+        let x = rng_audio(9600, 5);
+        let mut neutral_peak = 0.0f32;
+        for m in 0..PROFILES.len() {
+            let s = Settings { summing: 1.0, drive: 1.0, channels: 48, seed: 9 };
+            let mut c = Console::new(SR);
+            c.set_model(m);
+            c.set(s);
+            c.snap();
+            let mut l: Vec<f32> = x.iter().map(|v| v.signum() * 0.999).collect();
+            let mut r = l.clone();
+            c.process(Mode::Bus, &mut l, &mut r);
+            // A full-scale square pile at maximum Drive is far outside the decode's range, so the
+            // bound is the original console's own peak on the same input, not an absolute ceiling.
+            let peak = l.iter().chain(&r).fold(0.0f32, |a, v| if v.is_finite() { a.max(v.abs()) } else { f32::INFINITY });
+            if m == 0 {
+                neutral_peak = peak;
+            }
+            assert!(peak <= neutral_peak * 1.25, "model {m}: peak {peak} vs Neutral {neutral_peak}");
+
+            let s = Settings { seed: 0, ..Settings::default() };
+            let (mut ch, mut bus) = (Console::new(SR), Console::new(SR));
+            bus.set_model(m);
+            ch.set(s);
+            bus.set(s);
+            ch.snap();
+            bus.snap();
+            let (mut l, mut r) = (x.clone(), x.clone());
+            let clean = BusFeed { clean: true, ..Default::default() };
+            ch.process_sc(Mode::Channel, &mut l, &mut r, clean);
+            bus.process_sc(Mode::Bus, &mut l, &mut r, clean);
+            let err = l.iter().zip(&x).skip(2400).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(err < 1e-5, "model {m}: Clean null {err}");
+        }
     }
 }

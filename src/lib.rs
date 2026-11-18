@@ -20,6 +20,19 @@ pub enum Mode {
     Bus,
 }
 
+/// Console model on the bus side; the order is the index into `dsp::PROFILES`.
+#[derive(Enum, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Model {
+    Neutral,
+    Neve,
+    #[name = "SSL"]
+    Ssl,
+    #[name = "API"]
+    Api,
+    Harrison,
+    Dangerous,
+}
+
 impl From<Mode> for DspMode {
     fn from(m: Mode) -> Self {
         match m {
@@ -44,6 +57,8 @@ pub struct ConsoleSumParams {
     pub seed: IntParam,
     #[id = "mode"]
     pub mode: EnumParam<Mode>,
+    #[id = "model"]
+    pub model: EnumParam<Model>,
     #[id = "trim"]
     pub trim: FloatParam,
     #[id = "bleed"]
@@ -109,6 +124,7 @@ impl Default for ConsoleSumParams {
                 .with_unit(" ch"),
             seed: IntParam::new("Random", 0, IntRange::Linear { min: 0, max: 65535 }),
             mode: EnumParam::new("Mode", Mode::Channel),
+            model: EnumParam::new("Model", Model::Neutral),
             trim: FloatParam::new("Output", 0.0, FloatRange::Linear { min: -12.0, max: 12.0 })
                 .with_unit(" dB")
                 .with_smoother(SmoothingStyle::Linear(20.0)),
@@ -297,6 +313,7 @@ impl Plugin for ConsoleSum {
             self.params.channels.value().max(1) as u32
         };
         let summing = self.summing();
+        self.dsp.set_model(self.params.model.value() as usize);
         self.dsp.set(Settings {
             summing,
             drive: self.params.drive.value(),

@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nih_plug::prelude::{Editor, Param};
+use nih_plug::prelude::{Editor, Enum, Param};
 use nih_plug_egui::{create_egui_editor, egui, resizable_window::ResizableWindow};
 
-use super::{link, publish_summing, ConsoleSumParams, Mode};
+use super::{link, publish_summing, ConsoleSumParams, Mode, Model};
 use widgets::{KnobOptions, KnobSize};
 
 /// How long the clip LED stays lit after the last hit, so a single peak is visible.
@@ -158,20 +158,17 @@ fn draw_header(
     params: &ConsoleSumParams,
     bus: bool,
 ) {
-    let live = link::SHARED.channels();
-    let status = match (bus, live) {
-        (true, 0) => String::from("NO CHANNELS"),
-        (true, _) => format!("{live} CH LINKED"),
-        (false, _) => String::from("LINKED"),
-    };
-
     ui.horizontal(|ui| {
         ui.add_space(12.0);
-        ui.label(
-            egui::RichText::new(status)
-                .font(theme::font_silk(theme::FS_LABEL))
-                .color(theme::TEXT_DIM),
-        );
+        if bus {
+            draw_model_selector(ui, setter, params);
+        } else {
+            ui.label(
+                egui::RichText::new("LINKED")
+                    .font(theme::font_silk(theme::FS_LABEL))
+                    .color(theme::TEXT_DIM),
+            );
+        }
         if params.clean.value() {
             ui.label(
                 egui::RichText::new("CLEAN")
@@ -196,12 +193,34 @@ fn plate_tag(params: &ConsoleSumParams, bus: bool) -> &'static str {
     }
 }
 
+/// Console model stepper for the bus: `< NEVE >`. Clicking the name also steps forward.
+fn draw_model_selector(ui: &mut egui::Ui, setter: &nih_plug::prelude::ParamSetter, params: &ConsoleSumParams) {
+    let cur = params.model.value() as i32;
+    let n = Model::variants().len() as i32;
+    let step = |d: i32| params.model.preview_plain(((cur + d).rem_euclid(n)) as f32 / (n - 1) as f32);
+    ui.spacing_mut().item_spacing.x = 2.0;
+    if widgets::chip(ui, "<", false, theme::ACCENT, 28.0).on_hover_text("Previous console model").clicked() {
+        widgets::set(setter, &params.model, step(-1));
+    }
+    let name = Model::variants()[cur as usize].to_uppercase();
+    if widgets::chip(ui, &name, true, theme::ACCENT, 92.0)
+        .on_hover_text("Console model of this bus: harmonics, transformer, noise, crosstalk and bandwidth")
+        .clicked()
+    {
+        widgets::set(setter, &params.model, step(1));
+    }
+    if widgets::chip(ui, ">", false, theme::ACCENT, 28.0).on_hover_text("Next console model").clicked() {
+        widgets::set(setter, &params.model, step(1));
+    }
+}
+
 fn draw_hero_knobs(
     ui: &mut egui::Ui,
     setter: &nih_plug::prelude::ParamSetter,
     params: &ConsoleSumParams,
     bus: bool,
 ) {
+    let (level_cap, amount_cap, _) = theme::caps(params.model.value());
     let (eff_summing, remote_diff) = effective_summing(params.summing.value(), link::SHARED.step());
     let summing_str = params.summing.normalized_value_to_string(eff_summing, false);
     let badge = Some((if remote_diff { "SYNC" } else { "LINK" }, theme::LED_GREEN));
@@ -221,7 +240,7 @@ fn draw_hero_knobs(
                     label: "DRIVE",
                     badge: None,
                     accent: theme::ACCENT,
-                    cap: theme::CAP_AMOUNT,
+                    cap: amount_cap,
                     size: KnobSize::Hero,
                     bipolar: false,
                     unity_norm: None,
@@ -241,7 +260,7 @@ fn draw_hero_knobs(
                     label: "FADER",
                     badge: None,
                     accent: theme::ACCENT,
-                    cap: theme::CAP_LEVEL,
+                    cap: level_cap,
                     size: KnobSize::Hero,
                     bipolar: false,
                     unity_norm: Some(params.fader.preview_normalized(0.0)),
@@ -262,7 +281,7 @@ fn draw_hero_knobs(
                 label: "SUMMING",
                 badge,
                 accent: theme::LED_GREEN,
-                cap: theme::CAP_AMOUNT,
+                cap: amount_cap,
                 size: KnobSize::Hero,
                 bipolar: false,
                 unity_norm: None,
@@ -347,6 +366,7 @@ fn draw_bus_utilities(
     setter: &nih_plug::prelude::ParamSetter,
     params: &ConsoleSumParams,
 ) {
+    let (level_cap, _, aux_cap) = theme::caps(params.model.value());
     let live = link::SHARED.channels();
     let auto_active = params.auto_ch.value() && live > 0;
     let live_clamped = live.clamp(1, 48) as i32;
@@ -373,7 +393,7 @@ fn draw_bus_utilities(
                     label: "CHANNELS",
                     badge: ch_badge,
                     accent: if auto_active { theme::LED_GREEN } else { theme::ACCENT },
-                    cap: theme::CAP_AUX,
+                    cap: aux_cap,
                     size: KnobSize::Utility,
                     bipolar: false,
                     unity_norm: None,
@@ -393,7 +413,7 @@ fn draw_bus_utilities(
                     label: "OUTPUT",
                     badge: None,
                     accent: theme::ACCENT,
-                    cap: theme::CAP_LEVEL,
+                    cap: level_cap,
                     size: KnobSize::Utility,
                     bipolar: true,
                     unity_norm: None,
@@ -413,7 +433,7 @@ fn draw_bus_utilities(
                     label: "BLEED",
                     badge: None,
                     accent: theme::ACCENT,
-                    cap: theme::CAP_AUX,
+                    cap: aux_cap,
                     size: KnobSize::Utility,
                     bipolar: false,
                     unity_norm: None,
@@ -433,7 +453,7 @@ fn draw_bus_utilities(
                     label: "LOAD",
                     badge: None,
                     accent: theme::ACCENT,
-                    cap: theme::CAP_AUX,
+                    cap: aux_cap,
                     size: KnobSize::Utility,
                     bipolar: false,
                     unity_norm: None,
