@@ -14,9 +14,13 @@ use widgets::{KnobOptions, KnobSize};
 /// How long the clip LED stays lit after the last hit, so a single peak is visible.
 const CLIP_HOLD: Duration = Duration::from_millis(600);
 const PEAK_DECAY_TAU: f32 = 0.25;
-/// VU ballistics: 300 ms rise, 1 s fall.
+/// Readout smoothing under the meter: 300 ms rise, 1 s fall.
 const VU_RISE: f32 = 0.3;
 const VU_FALL: f32 = 1.0;
+/// Needle movement: a damped spring that reaches a step in 300 ms and overshoots about 1.3 %,
+/// inside the 1 to 1.5 % the VU standard allows.
+const NEEDLE_W: f32 = 14.3;
+const NEEDLE_ZETA: f32 = 0.81;
 /// Height of the bottom nameplate strip.
 const PLATE_H: f32 = 34.0;
 /// Set by the standalone binary before it starts.
@@ -29,6 +33,8 @@ pub struct EditorState {
     peak_hold: f32,
     ch_vu: f32,
     bus_vu: f32,
+    /// Needle position and velocity on the 0..1 scale.
+    needle: (f32, f32),
     last_frame: Instant,
     chassis_tex: Option<egui::TextureHandle>,
 }
@@ -40,6 +46,7 @@ impl Default for EditorState {
             peak_hold: 0.0,
             ch_vu: 0.0,
             bus_vu: 0.0,
+            needle: (0.0, 0.0),
             last_frame: Instant::now(),
             chassis_tex: None,
         }
@@ -50,6 +57,18 @@ impl Default for EditorState {
 pub(crate) fn vu_step(prev: f32, target: f32, dt: f32) -> f32 {
     let tau = if target > prev { VU_RISE } else { VU_FALL };
     prev + (target - prev) * (1.0 - (-dt / tau).exp())
+}
+
+/// Moves the needle toward `target` like a meter movement: mass on a damped spring.
+pub(crate) fn needle_step((mut pos, mut vel): (f32, f32), target: f32, dt: f32) -> (f32, f32) {
+    // Small fixed steps keep the integration stable when a frame is late.
+    let n = (dt / 0.002).ceil().max(1.0);
+    let h = dt / n;
+    for _ in 0..n as u32 {
+        vel += (NEEDLE_W * NEEDLE_W * (target - pos) - 2.0 * NEEDLE_ZETA * NEEDLE_W * vel) * h;
+        pos += vel * h;
+    }
+    (pos, vel)
 }
 
 pub fn create(
@@ -69,8 +88,8 @@ pub fn create(
             let raw_peak = f32::from_bits(bus_peak.swap(0, Ordering::Relaxed));
             let ch_rms = f32::from_bits(channel_rms.load(Ordering::Relaxed));
             let bus_rms = f32::from_bits(bus_rms.load(Ordering::Relaxed));
-            let lit = update_meter(ui_state, clipped, raw_peak, ch_rms, bus_rms, Instant::now());
             let bus = params.mode.value() == Mode::Bus;
+            let lit = update_meter(ui_state, clipped, raw_peak, ch_rms, bus_rms, bus, Instant::now());
             let tex = ui_state
                 .chassis_tex
                 .get_or_insert_with(|| widgets::bake_chassis_texture(ctx));
@@ -95,7 +114,7 @@ pub fn create(
                         ui.add_space(8.0);
 
                         let vu = if bus { ui_state.bus_vu } else { ui_state.ch_vu };
-                        widgets::analog_vu_meter(ui, vu, ui_state.peak_hold, lit, bus);
+                        widgets::analog_vu_meter(ui, ui_state.needle.0, vu, ui_state.peak_hold, lit, bus);
                         ui.add_space(8.0);
 
                         widgets::section_rule(ui, if bus { "MIX BUS" } else { "CHANNEL INPUT" });
@@ -133,26 +152,17 @@ pub fn create(
     )
 }
 
-/// Link is off and this instance's Summing has drifted from the session value.
-fn summing_mismatch(params: &ConsoleSumParams) -> bool {
-    !params.link.value()
-        && link::SHARED.step().is_some_and(|step| link::step_of(params.summing.value()) != step)
-}
-
 fn draw_header(
     ui: &mut egui::Ui,
     setter: &nih_plug::prelude::ParamSetter,
     params: &ConsoleSumParams,
     bus: bool,
 ) {
-    let linked = params.link.value();
-    let mismatched = summing_mismatch(params);
     let live = link::SHARED.channels();
-    let status = match (bus, linked) {
-        (true, true) if live > 0 => format!("{live} CH LINKED"),
-        (true, _) => format!("{live} CH · MANUAL"),
-        (false, true) => String::from("LINK ON"),
-        (false, false) => String::from("LINK OFF"),
+    let status = match (bus, live) {
+        (true, 0) => String::from("NO CHANNELS"),
+        (true, _) => format!("{live} CH LINKED"),
+        (false, _) => String::from("LINKED"),
     };
 
     ui.horizontal(|ui| {
@@ -162,13 +172,7 @@ fn draw_header(
                 .font(theme::font_silk(theme::FS_LABEL))
                 .color(theme::TEXT_DIM),
         );
-        if mismatched {
-            ui.label(
-                egui::RichText::new("MISMATCH")
-                    .font(theme::font_silk_bold(theme::FS_CAPTION))
-                    .color(theme::ACCENT),
-            );
-        } else if params.clean.value() {
+        if params.clean.value() {
             ui.label(
                 egui::RichText::new("CLEAN")
                     .font(theme::font_silk_bold(theme::FS_CAPTION))
@@ -198,21 +202,9 @@ fn draw_hero_knobs(
     params: &ConsoleSumParams,
     bus: bool,
 ) {
-    let linked = params.link.value();
-    let (eff_summing, remote_diff) =
-        effective_summing(linked, params.summing.value(), link::SHARED.step());
+    let (eff_summing, remote_diff) = effective_summing(params.summing.value(), link::SHARED.step());
     let summing_str = params.summing.normalized_value_to_string(eff_summing, false);
-    let mismatched = summing_mismatch(params);
-
-    let badge = if remote_diff {
-        Some(("SYNC", theme::LED_GREEN))
-    } else if mismatched {
-        Some(("MISMATCH", theme::ACCENT))
-    } else if linked {
-        Some(("LINK", theme::LED_GREEN))
-    } else {
-        None
-    };
+    let badge = Some((if remote_diff { "SYNC" } else { "LINK" }, theme::LED_GREEN));
 
     let avail = ui.available_width();
     let gap = 12.0;
@@ -269,7 +261,7 @@ fn draw_hero_knobs(
             KnobOptions {
                 label: "SUMMING",
                 badge,
-                accent: if linked { theme::LED_GREEN } else { theme::ACCENT },
+                accent: theme::LED_GREEN,
                 cap: theme::CAP_AMOUNT,
                 size: KnobSize::Hero,
                 bipolar: false,
@@ -279,11 +271,7 @@ fn draw_hero_knobs(
                 override_text: remote_diff.then_some(summing_str.as_str()),
             },
             cell_w,
-            |new_plain| {
-                if linked {
-                    publish_summing(params, link::step_of(new_plain));
-                }
-            },
+            |new_plain| publish_summing(params, link::step_of(new_plain)),
         );
     });
 }
@@ -471,8 +459,6 @@ fn draw_bottom_bay(
         ui.spacing_mut().item_spacing.x = 4.0;
         widgets::pill_toggle(ui, setter, &params.clean, "CLEAN", theme::LED_GREEN)
             .on_hover_text("Cubic pair only: no transformer, EQ tolerance, crosstalk or noise");
-        widgets::pill_toggle(ui, setter, &params.link, "LINK", theme::LED_GREEN)
-            .on_hover_text("Share Summing with every instance in this session");
 
         // Which console unit this instance is: a stepper, like a channel-number selector.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -514,6 +500,7 @@ pub(crate) fn update_meter(
     raw_peak: f32,
     ch_rms: f32,
     bus_rms: f32,
+    bus: bool,
     now: Instant,
 ) -> bool {
     let dt = now.saturating_duration_since(state.last_frame).as_secs_f32().min(0.5);
@@ -525,22 +512,20 @@ pub(crate) fn update_meter(
     state.peak_hold = decayed.max(raw_peak.max(0.0));
     state.ch_vu = vu_step(state.ch_vu, ch_rms.max(0.0), dt);
     state.bus_vu = vu_step(state.bus_vu, bus_rms.max(0.0), dt);
+    let target = widgets::vu_needle_norm(if bus { bus_rms } else { ch_rms });
+    state.needle = needle_step(state.needle, target, dt);
     state.last_clip.is_some_and(|t| now.saturating_duration_since(t) < CLIP_HOLD)
 }
 
 /// Effective Summing shown on the control without mutating the host parameter.
 pub(crate) fn effective_summing(
-    linked: bool,
     own_summing: f32,
     shared_step: Option<u8>,
 ) -> (f32, bool) {
-    if linked {
-        if let Some(step) = shared_step {
-            let remote_diff = link::step_of(own_summing) != step;
-            return (step as f32 / link::STEPS as f32, remote_diff);
-        }
+    match shared_step {
+        Some(step) => (step as f32 / link::STEPS as f32, link::step_of(own_summing) != step),
+        None => (own_summing, false),
     }
-    (own_summing, false)
 }
 
 /// Units shown on the panel: CAL (0) and 1..=99. The parameter itself still accepts 0..=65535.
@@ -577,9 +562,9 @@ mod tests {
 
     #[test]
     fn linked_summing_reads_shared_without_writing_own() {
-        assert_eq!(effective_summing(true, 0.35, Some(20)), (20.0 / 32.0, true));
-        assert_eq!(effective_summing(true, 0.35, Some(11)), (11.0 / 32.0, false));
-        assert_eq!(effective_summing(false, 0.35, Some(20)), (0.35, false));
+        assert_eq!(effective_summing(0.35, Some(20)), (20.0 / 32.0, true));
+        assert_eq!(effective_summing(0.35, Some(11)), (11.0 / 32.0, false));
+        assert_eq!(effective_summing(0.35, None), (0.35, false));
     }
 
     #[test]
@@ -612,18 +597,34 @@ mod tests {
             peak_hold: 0.0,
             ch_vu: 0.0,
             bus_vu: 0.0,
+            needle: (0.0, 0.0),
             last_frame: t0,
             chassis_tex: None,
         };
-        assert!(update_meter(&mut s, true, 1.2, 0.0, 0.0, t0));
+        assert!(update_meter(&mut s, true, 1.2, 0.0, 0.0, true, t0));
         assert!((s.peak_hold - 1.2).abs() < 1e-6);
 
         let t1 = t0 + Duration::from_millis(250);
-        assert!(update_meter(&mut s, false, 0.0, 0.0, 0.0, t1));
+        assert!(update_meter(&mut s, false, 0.0, 0.0, 0.0, true, t1));
         assert!(s.peak_hold < 0.5 && s.peak_hold > 0.4, "peak={}", s.peak_hold);
 
         let t2 = t0 + Duration::from_millis(650);
-        assert!(!update_meter(&mut s, false, 0.0, 0.0, 0.0, t2));
+        assert!(!update_meter(&mut s, false, 0.0, 0.0, 0.0, true, t2));
+    }
+
+    #[test]
+    fn needle_reaches_a_step_in_300_ms_with_a_small_overshoot() {
+        let (mut n, mut peak, mut at_300) = ((0.0, 0.0), 0.0_f32, 0.0);
+        for i in 1..=120 {
+            n = needle_step(n, 1.0, 1.0 / 60.0);
+            peak = peak.max(n.0);
+            if i == 18 {
+                at_300 = n.0;
+            }
+        }
+        assert!(at_300 > 0.97, "at 300 ms: {at_300}");
+        assert!(peak > 1.005 && peak < 1.02, "overshoot peak {peak}");
+        assert!((n.0 - 1.0).abs() < 1e-3, "settled at {}", n.0);
     }
 
     #[test]

@@ -971,7 +971,7 @@ pub fn headroom_readout(peak_ratio: f32, clip_lit: bool) -> (f32, String) {
 }
 
 /// Backlit cream VU face with a black printed scale, red from 0 VU, and a black needle.
-pub fn analog_vu_meter(ui: &mut Ui, rms: f32, peak_ratio: f32, clip_lit: bool, bus_mode: bool) {
+pub fn analog_vu_meter(ui: &mut Ui, needle: f32, rms: f32, peak_ratio: f32, clip_lit: bool, bus_mode: bool) {
     let (bezel, _) = ui.allocate_exact_size(vec2(ui.available_width(), 126.0), Sense::hover());
     if !ui.is_rect_visible(bezel) {
         return;
@@ -1040,7 +1040,8 @@ pub fn analog_vu_meter(ui: &mut Ui, rms: f32, peak_ratio: f32, clip_lit: bool, b
     );
 
     // Needle with a small offset shadow, clipped to the window.
-    let needle_t = vu_needle_norm(rms);
+    // The movement may overshoot a little past either end stop.
+    let needle_t = needle.clamp(-0.03, 1.04);
     let tip = arc_pt(needle_t, arc_r + 3.0);
     let cp = p.with_clip_rect(win);
     cp.line_segment(

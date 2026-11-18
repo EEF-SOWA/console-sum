@@ -56,7 +56,7 @@ pub struct ConsoleSumParams {
     /// Channel-mode level before the encoder. Keep the DAW fader at unity and mix with this.
     #[id = "fader"]
     pub fader: FloatParam,
-    /// Follow the Summing value shared by every instance in this host.
+    /// Unused: every instance now follows the shared Summing. Kept so saved sessions still load.
     #[id = "link"]
     pub link: BoolParam,
     /// Bus uses the number of live Channel instances instead of the Channels knob.
@@ -122,7 +122,7 @@ impl Default for ConsoleSumParams {
             fader: FloatParam::new("Fader", 0.0, FloatRange::Linear { min: -60.0, max: 12.0 })
                 .with_unit(" dB")
                 .with_smoother(SmoothingStyle::Linear(20.0)),
-            link: BoolParam::new("Link", true),
+            link: BoolParam::new("Link", true).hide(),
             auto_ch: BoolParam::new("Auto", true),
             link_state: Arc::new(AtomicU64::new(0)),
         }
@@ -153,6 +153,8 @@ pub struct ConsoleSum {
     counted: bool,
     /// Own Summing step at the last block; `None` before the first one.
     last_step: Option<u8>,
+    /// Running mean square for the meter, so short blocks do not make the needle jitter.
+    meter_ms: f32,
 }
 
 impl ConsoleSum {
@@ -165,25 +167,25 @@ impl ConsoleSum {
         self.counted = on;
     }
 
+    /// Meter level: the block RMS averaged over about 30 ms, whatever the host block size.
+    fn meter_rms(&mut self, block_rms: f32, frames: usize, sample_rate: f32) -> f32 {
+        let k = 1.0 - (-(frames as f32) / (sample_rate * 0.03)).exp();
+        self.meter_ms += (block_rms * block_rms - self.meter_ms) * k;
+        self.meter_ms.sqrt()
+    }
+
     /// The Summing every linked instance agrees on; the newest change among them wins.
     fn summing(&mut self) -> f32 {
         let own = self.params.summing.value();
         let own_step = link::step_of(own);
-        let mut out = own;
-        if self.params.link.value() {
-            let state = &self.params.link_state;
-            if self.last_step.is_none() || SHARED.step().is_none() {
-                let saved = state.load(Ordering::Relaxed);
-                SHARED.publish(if saved != 0 { saved } else { link::pack(1, own_step) });
-            } else if Some(own_step) != self.last_step && Some(own_step) != SHARED.step() {
-                publish_summing(&self.params, own_step);
-            }
-            if let Some(step) = SHARED.step() {
-                out = step as f32 / link::STEPS as f32;
-            }
+        if self.last_step.is_none() || SHARED.step().is_none() {
+            let saved = self.params.link_state.load(Ordering::Relaxed);
+            SHARED.publish(if saved != 0 { saved } else { link::pack(1, own_step) });
+        } else if Some(own_step) != self.last_step && Some(own_step) != SHARED.step() {
+            publish_summing(&self.params, own_step);
         }
         self.last_step = Some(own_step);
-        out
+        SHARED.step().map_or(own, |step| step as f32 / link::STEPS as f32)
     }
 }
 
@@ -211,6 +213,7 @@ impl Default for ConsoleSum {
             bus_rms: Arc::new(AtomicU32::new(0)),
             counted: false,
             last_step: None,
+            meter_ms: 0.0,
         }
     }
 }
@@ -281,8 +284,9 @@ impl Plugin for ConsoleSum {
         &mut self,
         buffer: &mut Buffer,
         aux: &mut AuxiliaryBuffers,
-        _context: &mut impl ProcessContext<Self>,
+        context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
+        let sample_rate = context.transport().sample_rate;
         let mode: DspMode = self.params.mode.value().into();
         self.set_counted(mode == DspMode::Channel);
 
@@ -325,7 +329,8 @@ impl Plugin for ConsoleSum {
                 }
             }
             // Pre-encoder RMS: what the console sees, after the fader.
-            self.channel_rms.store(block_rms(slices).to_bits(), Ordering::Relaxed);
+            let rms = self.meter_rms(block_rms(slices), frames, sample_rate);
+            self.channel_rms.store(rms.to_bits(), Ordering::Relaxed);
         }
         if slices.len() == 1 {
             let empty: &mut [f32] = &mut [];
@@ -336,7 +341,8 @@ impl Plugin for ConsoleSum {
         }
 
         if mode == DspMode::Bus {
-            self.bus_rms.store(block_rms(slices).to_bits(), Ordering::Relaxed);
+            let rms = self.meter_rms(block_rms(slices), frames, sample_rate);
+            self.bus_rms.store(rms.to_bits(), Ordering::Relaxed);
         }
 
         if self.dsp.take_clip() {

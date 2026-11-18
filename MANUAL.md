@@ -15,8 +15,7 @@ different unit.
 
 1. Insert **Console Sum** on every track or group. Leave **Mode** on `Channel`.
 2. Insert another instance on the mix bus. Set **Mode** to `Bus`.
-3. **Summing** is linked between every instance in the session by default; the newest change
-   wins. Turn **Link Summing** off only if you want different values (it will sound wrong).
+3. **Summing** is always shared between every instance in the session; the newest change wins.
 4. **Channels** counts the live Channel instances for you (**Auto**). Turn Auto off, or use a
    sub-bus, and set it by hand to roughly how many tracks feed that bus.
 5. Push **Random** once per track if you want every channel to sit slightly differently.
@@ -37,7 +36,7 @@ at 100 %: a loud 50 Hz track puts sidebands on a 1 kHz track at −44 dB instead
 loud top-end tracks fold back a product at −48 dB instead of −34 dB.
 
 **It must be identical on the channel and bus instances.** A mismatch is a different decode
-curve and it will sound wrong. **Link Summing** keeps the instances in one host process in step
+curve and it will sound wrong, so the instances in one host process always stay in step
 (only the value is shared, no audio, so no latency). The slider on an idle instance catches up
 when its window opens. Plugins loaded in a different process cannot see each other; there, match
 the value by hand.
@@ -122,8 +121,7 @@ With nothing routed, both are completely inert and the buffers the host hands us
   Fader instead of Output, with a VU meter calibrated to 0 VU = -18 dBFS.
 - The Zero / Light / Heavy buttons set Drive (0 / 35 / 55 %) and, for Light and Heavy only,
   Channels (32 / 24). Zero leaves Channels alone. Summing never changes behind your back.
-- When **Link** is off and this instance's Summing differs from the session value, the Amount
-  control shows a **MISMATCH** badge. Matching it again clears the badge.
+- The VU needle moves like a real movement: about 300 ms to reach a step, with a small overshoot.
 
 ---
 
