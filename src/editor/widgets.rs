@@ -298,13 +298,13 @@ fn well_lips(painter: &Painter, rect: Rect, radius: f32, top_alpha: u8, bottom_a
 const GLIDE_SCALE: f32 = 2.0;
 
 /// Animation time for `secs` of base time. Never zero: egui divides by it.
-fn glide(_ui: &Ui, secs: f32) -> f32 {
+fn glide(secs: f32) -> f32 {
     (secs * GLIDE_SCALE).max(0.001)
 }
 
 /// Eases a 0..1 flag so LEDs, caps and labels fade instead of popping.
 fn fade(ui: &Ui, id: egui::Id, on: bool, secs: f32) -> f32 {
-    ui.ctx().animate_bool_with_time(id, on, glide(ui, secs))
+    ui.ctx().animate_bool_with_time(id, on, glide(secs))
 }
 
 /// `lit` is 0..1 so a lamp can fade in and out.
@@ -762,7 +762,7 @@ pub fn rotary_knob<P: Param<Plain = f32>>(
         // 1/32), typed values, resets and host automation glide instead of jumping.
         let shown_norm = ui
             .ctx()
-            .animate_value_with_time(hit_id.with("norm"), norm, glide(ui, if resp.dragged() { 0.07 } else { 0.15 }));
+            .animate_value_with_time(hit_id.with("norm"), norm, glide(if resp.dragged() { 0.07 } else { 0.15 }));
         let norm = shown_norm;
         // Scale segments light up to the value; a drag lights them in the accent colour.
         let lit_col = if !opts.enabled {
@@ -1075,8 +1075,8 @@ pub fn analog_vu_meter(ui: &mut Ui, rms: f32, peak_ratio: f32, clip_lit: bool, b
     if bus_mode {
         let (hf, htext) = headroom_readout(peak_ratio, clip_lit);
         let ctx = ui.ctx();
-        let hf = ctx.animate_value_with_time(egui::Id::new("headroom_fill"), hf, glide(ui, 0.08));
-        let clip_led = ctx.animate_bool_with_time(egui::Id::new("clip_led"), clip_lit, glide(ui, 0.15));
+        let hf = ctx.animate_value_with_time(egui::Id::new("headroom_fill"), hf, glide(0.08));
+        let clip_led = ctx.animate_bool_with_time(egui::Id::new("clip_led"), clip_lit, glide(0.15));
         let hr = Rect::from_min_size(pos2(win.right() - 116.0, bar_y - 4.0), vec2(52.0, 8.0));
         p.rect_filled(hr, 2.0, theme::TRACK_BG);
         if hf > 0.0 {

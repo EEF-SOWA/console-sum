@@ -120,8 +120,8 @@ pub fn create(
                     });
                 });
             };
-            // shortcut: the standalone wrapper only resizes its outer window, not the editor view,
-            // so the resize corner is for plugin hosts only.
+            // The baseview standalone window ignores the resize request: a corner drag there
+            // moves the mouse and nothing else. Only hosts get the corner.
             if STANDALONE.load(Ordering::Relaxed) {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ctx, draw);
             } else {
@@ -486,7 +486,13 @@ fn draw_bottom_bay(
             if widgets::chip(ui, ">", false, theme::ACCENT, 32.0).on_hover_text("Next unit").clicked() {
                 widgets::set(setter, &params.seed, next_seed(seed, 1));
             }
-            let unit = if seed == 0 { String::from("CAL") } else { format!("{seed:02}") };
+            let unit = if seed == 0 {
+                String::from("CAL")
+            } else if seed < UNITS {
+                format!("{seed:02}")
+            } else {
+                seed.to_string()
+            };
             if widgets::chip(ui, &unit, seed == 0, theme::LED_GREEN, 40.0)
                 .on_hover_text("This instance's console unit. Click to return to the calibrated unit (CAL)")
                 .clicked()
@@ -541,7 +547,14 @@ pub(crate) fn effective_summing(
 const UNITS: i32 = 100;
 
 pub(crate) fn next_seed(seed: i32, delta: i32) -> i32 {
-    (seed + delta).rem_euclid(UNITS)
+    // Sessions saved before the unit display can hold seeds above 99; step those one by one
+    // instead of jumping into the unit range.
+    let stepped = seed + delta;
+    if (0..UNITS).contains(&seed) {
+        stepped.rem_euclid(UNITS)
+    } else {
+        stepped.clamp(0, 65535)
+    }
 }
 
 /// Uniform seed for the RND button, so each roll lands on a different unit.
@@ -618,6 +631,8 @@ mod tests {
         assert_eq!(next_seed(0, -1), 99);
         assert_eq!(next_seed(99, 1), 0);
         assert_eq!(next_seed(41, 1), 42);
+        assert_eq!(next_seed(3586, 1), 3587);
+        assert_eq!(next_seed(65535, 1), 65535);
     }
 
     #[test]

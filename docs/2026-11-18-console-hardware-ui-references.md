@@ -48,7 +48,7 @@ Applied here: bigger single-family type, function-coded cap tops, terse engraved
 | One legend family | Inter body mixed with Barlow | Body and Small text styles now Barlow Condensed |
 | Terse engraved legends | prose + mono path line in Gain Staging card | two uppercase lines, path line removed |
 | Function-coded caps | all caps black | red level (Fader, Output), blue amount (Summing, Drive), steel aux (Bleed, Load) |
-| Resizable window | fixed | corner drag in plugin hosts (standalone wrapper cannot resize the editor view) |
+| Resizable window | fixed | corner drag in plugin hosts. Tested: the standalone window ignores the resize request. |
 
 ## Not covered
 
