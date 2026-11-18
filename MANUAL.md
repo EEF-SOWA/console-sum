@@ -47,7 +47,8 @@ How hard the output transformer core is pushed, and how much the fan ports bleed
 The channel instance ignores it. The core saturates on flux, so the low end goes first. A class-A
 stage behind the core adds the warmth: it shapes only the band below 1.5 kHz, and its bias gives
 the even harmonics. Above 4 kHz a second stage, driven harder, adds air: the top end gets its own
-even harmonics. The mids between the two stages pass untouched. The bus top shelf follows Drive
+even harmonics. A third stage shapes the presence band (1.6–4.2 kHz) at low drive, so voices and
+cymbals gain even harmonics without a level change. The bus top shelf follows Drive
 too: +1 dB above 10 kHz at the default 30 %, flat at 0 %, and linear in between.
 
 | Drive | THD, 50 Hz @ −18 dBFS | 50 Hz @ −6 dBFS | 1 kHz @ −6 dBFS |

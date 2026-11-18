@@ -52,11 +52,20 @@ const WARM_BAND_HZ: f32 = 1500.0;
 /// sits above the presence range, so only the top end makes the even harmonics.
 const WARM_AIR_HZ: f32 = 4000.0;
 const WARM_AIR: f32 = 2.5;
+/// Silk stage: the presence band gets the same bias shaper at a low drive. Its even harmonics
+/// sweeten voices and cymbals while the linear path stays untouched.
+const SILK_LO_HZ: f32 = 1600.0;
+const SILK_HI_HZ: f32 = 4200.0;
+const WARM_SILK: f32 = 2.0;
 
 /// Asymmetric soft clip with unity small-signal gain. The bias gives even harmonics, and k sets
 /// how far into the curve the stage is driven, so richness grows with level.
 #[inline]
 fn class_a(y: f32, k: f32, b: f32) -> f32 {
+    // A zero drive would divide by zero; the stage is a wire then.
+    if k.abs() < 1e-6 {
+        return y;
+    }
     let tb = (k * b).tanh();
     let sech2 = 1.0 - tb * tb;
     ((k * (y + b)).tanh() - tb) / (k * sech2)
@@ -521,6 +530,9 @@ struct Transformer {
     /// Two high-pass poles for the air stage above WARM_AIR_HZ.
     air: OnePole,
     air2: OnePole,
+    /// Presence band for the silk stage: high-pass then low-pass.
+    pres: OnePole,
+    pres2: OnePole,
     /// False until the differentiator has been primed to the core's standing output.
     primed: bool,
 }
@@ -550,6 +562,8 @@ impl Default for Transformer {
             env: 0.0,
             air: OnePole::default(),
             air2: OnePole::default(),
+            pres: OnePole::default(),
+            pres2: OnePole::default(),
             env_a: 0.0,
             primed: false,
         }
@@ -589,7 +603,15 @@ impl Transformer {
         let h1 = y - self.air.process(y);
         let air = h1 - self.air2.process(h1);
         let ka = self.warm_k_cur * WARM_AIR;
-        self.dc.process(y - band + class_a(band, k, self.warm_b) + class_a(air, ka, self.warm_b) - air)
+        // Silk: the presence band only, at low drive, again as harmonics on top of the dry path.
+        let p1 = y - self.pres.process(y);
+        let pres = p1 - self.pres2.process(p1);
+        let kp = self.warm_k_cur * WARM_SILK;
+        self.dc.process(
+            y - band + class_a(band, k, self.warm_b) + class_a(air, ka, self.warm_b) - air
+                + class_a(pres, kp, self.warm_b)
+                - pres,
+        )
     }
 
     fn process(&mut self, x: f32, sm: f32, load: f32, mix: f32) -> f32 {
@@ -812,6 +834,8 @@ impl Console {
             t.band2.a = t.band.a;
             t.air.a = OnePole::coef(WARM_AIR_HZ, trans_sr);
             t.air2.a = t.air.a;
+            t.pres.a = OnePole::coef(SILK_LO_HZ, trans_sr);
+            t.pres2.a = OnePole::coef(SILK_HI_HZ, trans_sr);
             t.env_a = OnePole::coef(1.0 / (TAU * 0.08), trans_sr);
 
             self.ct[side].lp.a = OnePole::matched(3000.0 * (0.85 + 0.3 * r3), self.sr);
@@ -2172,6 +2196,25 @@ mod tests {
         let h3 = 20.0 * (goertzel(t, 18_000.0, SR) / f).log10();
         assert!(h2 > -85.0, "no air at 6 kHz: H2 {h2}");
         assert!(h2 - h3 > 10.0, "odd harmonics lead at 6 kHz: H2 {h2} H3 {h3}");
+    }
+
+    /// The silk stage works on the presence band: at 3 kHz the even and odd harmonics sit within a
+    /// few dB of each other, while 1 kHz below the band keeps odd harmonics clearly ahead.
+    #[test]
+    fn silk_balances_even_and_odd_in_the_presence_band() {
+        let s = Settings { summing: 0.35, drive: 0.3, channels: 16, seed: 0 };
+        let ratio = |f: f32| {
+            let out = pair_render(s, 0.126, f, 48_000);
+            let t = &out[9600..];
+            let h1 = goertzel(t, f, 48_000.0);
+            let h2 = 20.0 * (goertzel(t, 2.0 * f, 48_000.0) / h1).log10();
+            let h3 = 20.0 * (goertzel(t, 3.0 * f, 48_000.0) / h1).log10();
+            h2 - h3
+        };
+        let presence = ratio(3000.0);
+        let below = ratio(1000.0);
+        assert!(presence > -4.0, "silk missing at 3 kHz: {presence}");
+        assert!(below < presence - 4.0, "silk reached 1 kHz: {presence} vs {below}");
     }
 
     /// The bus top shelf lifts 16 kHz by about 1 dB at the shipped Drive, none at Drive 0, and
