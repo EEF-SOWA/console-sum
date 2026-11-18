@@ -128,6 +128,18 @@ With nothing routed, both are completely inert and the buffers the host hands us
 
 ---
 
+## Max for Live
+
+`max/ConsoleSum.amxd` is a Max for Live audio effect that hosts `console_sum.vst3` inside `vst~`, so
+it sounds exactly like the VST3 and links with VST3 instances in the same Live set. Its controls are
+Mode, Model, Summing, Drive, Fader, Output, Channels, Unit and Clean; **EDIT** opens the full plugin
+window. Bleed and Load are not on the device (they need a sidechain).
+
+Install: copy `console_sum.vst3` to `~/Library/Audio/Plug-Ins/VST3/` and `ConsoleSum.amxd` to
+`User Library/Presets/Audio Effects/Max Audio Effect/`. Rebuild the device with
+`python3 tools/make_amxd.py`. After replacing the VST3, restart Live: a running Live keeps the old
+plugin binary loaded.
+
 ## Gain staging
 
 - The inserts are **pre-fader**. Keep DAW faders at unity and use the plugin's **Fader**.
