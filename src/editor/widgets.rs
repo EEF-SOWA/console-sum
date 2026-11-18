@@ -291,32 +291,109 @@ fn well_lips(painter: &Painter, rect: Rect, radius: f32, top_alpha: u8, bottom_a
 }
 
 /// Jewel lamp: a glow when lit, a dark bulb when not.
-fn draw_jewel_led(painter: &Painter, center: Pos2, r: f32, on: bool, accent: Color32) {
+/// Glide slider default (per-mille). The slider maps 0..1000 to 0..GLIDE_MAX_SCALE times the base
+/// animation times, so the default is 2x slower than the original hand-tuned values.
+pub const GLIDE_DEFAULT: u32 = 500;
+const GLIDE_MAX_SCALE: f32 = 4.0;
+
+fn glide_id() -> egui::Id {
+    egui::Id::new("glide-scale")
+}
+
+/// Publishes the slider value to this editor's context; every animation reads it back.
+pub fn set_glide(ctx: &egui::Context, permille: u32) {
+    let scale = permille.min(1000) as f32 / 1000.0 * GLIDE_MAX_SCALE;
+    ctx.data_mut(|d| d.insert_temp(glide_id(), scale));
+}
+
+/// Animation time for `secs` of base time under the current glide. Never zero: egui divides by it.
+fn glide(ui: &Ui, secs: f32) -> f32 {
+    let scale = ui.ctx().data(|d| d.get_temp::<f32>(glide_id())).unwrap_or(2.0);
+    (secs * scale).max(0.001)
+}
+
+/// Eases a 0..1 flag so LEDs, caps and labels fade instead of popping.
+fn fade(ui: &Ui, id: egui::Id, on: bool, secs: f32) -> f32 {
+    ui.ctx().animate_bool_with_time(id, on, glide(ui, secs))
+}
+
+/// Draggable smoothing control: left is instant, right is slowest. Double-click resets.
+pub fn glide_slider(ui: &mut Ui, glide_val: &std::sync::atomic::AtomicU32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), theme::HIT), Sense::click_and_drag());
+    let track = Rect::from_min_max(
+        pos2(rect.left() + 12.0 + 54.0, rect.center().y - 4.0),
+        pos2(rect.right() - 12.0 - 44.0, rect.center().y + 4.0),
+    );
+    if resp.double_clicked() {
+        glide_val.store(GLIDE_DEFAULT, Relaxed);
+    } else if resp.dragged() || resp.clicked() {
+        if let Some(pt) = resp.interact_pointer_pos() {
+            let v = ((pt.x - track.left()) / track.width()).clamp(0.0, 1.0);
+            glide_val.store((v * 1000.0).round() as u32, Relaxed);
+        }
+    }
+    let v = glide_val.load(Relaxed).min(1000) as f32 / 1000.0;
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let y = rect.center().y;
+        let font = theme::font_silk(theme::FS_CAPTION + 0.5);
+        silkscreen_text(p, pos2(rect.left() + 12.0, y), Align2::LEFT_CENTER, "GLIDE", font, theme::TEXT_DIM);
+        p.rect_filled(track, 3.0, theme::TRACK_BG);
+        let mut fill = track;
+        fill.set_right(track.left() + track.width() * v);
+        p.rect_filled(fill, 3.0, theme::ACCENT.gamma_multiply(0.55));
+        p.rect_stroke(track, 3.0, Stroke::new(0.8_f32, theme::CONTROL_BORDER), StrokeKind::Middle);
+        let thumb = Rect::from_center_size(pos2(track.left() + track.width() * v, y), vec2(10.0, 18.0));
+        draw_bevel_cap(p, thumb, 0.0, if resp.dragged() || resp.hovered() { 1.0 } else { 0.0 });
+        let text = if v == 0.0 { String::from("OFF") } else { format!("{:.1}x", v * GLIDE_MAX_SCALE) };
+        p.text(
+            pos2(rect.right() - 12.0, y),
+            Align2::RIGHT_CENTER,
+            text,
+            FontId::monospace(theme::FS_CAPTION),
+            theme::TEXT,
+        );
+    }
+    resp.on_hover_text("How slowly the knobs, lamps and buttons glide. Drag; double-click resets.");
+}
+
+/// `lit` is 0..1 so a lamp can fade in and out.
+fn draw_jewel_led(painter: &Painter, center: Pos2, r: f32, lit: f32, accent: Color32) {
     painter.circle_filled(center, r + 1.8, Color32::from_rgb(8, 9, 10));
     painter.circle_stroke(center, r + 1.8, Stroke::new(0.8_f32, theme::CONTROL_BORDER));
-    if on {
-        fill_radial_bloom(painter, center, r * 2.6, accent.gamma_multiply(0.45), Color32::TRANSPARENT);
-        painter.circle_filled(center, r, accent);
-        painter.circle_filled(center + vec2(-0.2 * r, -0.2 * r), r * 0.6, lerp_color(accent, Color32::WHITE, 0.4));
-    } else {
-        painter.circle_filled(center, r, Color32::from_rgb(28, 29, 33));
-        painter.circle_filled(center + vec2(-0.3 * r, -0.3 * r), (r * 0.28).max(0.8), Color32::from_white_alpha(30));
+    if lit > 0.01 {
+        fill_radial_bloom(painter, center, r * 2.6, accent.gamma_multiply(0.45 * lit), Color32::TRANSPARENT);
+    }
+    painter.circle_filled(center, r, lerp_color(Color32::from_rgb(28, 29, 33), accent, lit));
+    painter.circle_filled(
+        center + vec2(-0.3 * r, -0.3 * r),
+        (r * 0.28).max(0.8),
+        Color32::from_white_alpha((30.0 * (1.0 - lit)) as u8),
+    );
+    if lit > 0.01 {
+        painter.circle_filled(
+            center + vec2(-0.2 * r, -0.2 * r),
+            r * 0.6,
+            lerp_color(accent, Color32::WHITE, 0.4).gamma_multiply(lit),
+        );
     }
 }
 
 /// Black plastic push cap: flat face, a light top edge, a small shadow when it stands proud.
-fn draw_bevel_cap(painter: &Painter, rect: Rect, on: bool, hovered: bool) {
-    if !on {
-        painter.rect_filled(rect.translate(vec2(0.0, 1.5)), 4.0, Color32::from_black_alpha(120));
+/// `on` and `hover` are 0..1 so the cap eases between its states.
+fn draw_bevel_cap(painter: &Painter, rect: Rect, on: f32, hover: f32) {
+    if on < 0.99 {
+        let a = (120.0 * (1.0 - on)) as u8;
+        painter.rect_filled(rect.translate(vec2(0.0, 1.5)), 4.0, Color32::from_black_alpha(a));
     }
-    let fill = if on { Color32::from_rgb(22, 23, 26) } else { Color32::from_rgb(38, 39, 44) };
+    let fill = lerp_color(Color32::from_rgb(38, 39, 44), Color32::from_rgb(22, 23, 26), on);
     painter.rect_filled(rect, 4.0, fill);
-    let hl = if on { Color32::from_black_alpha(120) } else { Color32::from_white_alpha(38) };
-    painter.line_segment(
-        [pos2(rect.left() + 3.0, rect.top() + 1.0), pos2(rect.right() - 3.0, rect.top() + 1.0)],
-        Stroke::new(1.0_f32, hl),
-    );
-    let border = if hovered || on { theme::TEXT_DIM } else { theme::CONTROL_BORDER };
+    // Premultiplied alpha colours do not lerp cleanly, so fade the two edge lines separately.
+    let edge = [pos2(rect.left() + 3.0, rect.top() + 1.0), pos2(rect.right() - 3.0, rect.top() + 1.0)];
+    painter.line_segment(edge, Stroke::new(1.0_f32, Color32::from_white_alpha((38.0 * (1.0 - on)) as u8)));
+    painter.line_segment(edge, Stroke::new(1.0_f32, Color32::from_black_alpha((120.0 * on) as u8)));
+    let border = lerp_color(theme::CONTROL_BORDER, theme::TEXT_DIM, hover.max(on));
     painter.rect_stroke(rect, 4.0, Stroke::new(1.0_f32, border), StrokeKind::Middle);
 }
 
@@ -332,26 +409,28 @@ fn focus_ring(ui: &Ui, resp: &Response) {
 }
 
 /// Allocates a push-button cell of the minimum hit height and paints its bevel cap.
-fn button_cell(ui: &mut Ui, w: f32, on: bool) -> (Rect, Response) {
+fn button_cell(ui: &mut Ui, w: f32, on: bool) -> (Rect, Response, f32) {
     let (rect, resp) = ui.allocate_exact_size(vec2(w, theme::HIT), Sense::click());
+    let on_t = fade(ui, resp.id.with("on"), on, 0.12);
     if ui.is_rect_visible(rect) {
-        draw_bevel_cap(ui.painter(), rect, on, resp.hovered());
+        let hover = fade(ui, resp.id.with("hover"), resp.hovered(), 0.1);
+        draw_bevel_cap(ui.painter(), rect, on_t, hover);
     }
-    (rect, resp)
+    (rect, resp, on_t)
 }
 
 /// Push button with the minimum hit height. A lit one gets an accent bar along its base.
 pub fn chip(ui: &mut Ui, label: &str, on: bool, accent: Color32, min_w: f32) -> Response {
     let text_w = label.len() as f32 * 6.8 + 18.0;
     let w = min_w.max(text_w);
-    let (rect, resp) = button_cell(ui, w, on);
+    let (rect, resp, on_t) = button_cell(ui, w, on);
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        if on {
+        if on_t > 0.01 {
             p.rect_filled(
                 Rect::from_min_max(pos2(rect.left() + 5.0, rect.bottom() - 3.0), pos2(rect.right() - 5.0, rect.bottom() - 1.0)),
                 1.0,
-                accent,
+                accent.gamma_multiply(on_t),
             );
         }
         silkscreen_text(
@@ -360,7 +439,7 @@ pub fn chip(ui: &mut Ui, label: &str, on: bool, accent: Color32, min_w: f32) -> 
             Align2::CENTER_CENTER,
             label,
             theme::font_silk(theme::FS_LABEL + 0.5),
-            if on { theme::TEXT } else { theme::TEXT_DIM },
+            lerp_color(theme::TEXT_DIM, theme::TEXT, on_t),
         );
     }
     focus_ring(ui, &resp);
@@ -371,18 +450,18 @@ pub fn chip(ui: &mut Ui, label: &str, on: bool, accent: Color32, min_w: f32) -> 
 pub fn hardware_switch(ui: &mut Ui, label: &str, on: bool, accent: Color32, min_w: f32) -> Response {
     let text_w = label.len() as f32 * 6.6 + 30.0;
     let w = min_w.max(text_w);
-    let (rect, resp) = button_cell(ui, w, on);
+    let (rect, resp, on_t) = button_cell(ui, w, on);
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         let led = pos2(rect.left() + 11.0, rect.center().y);
-        draw_jewel_led(p, led, 3.0, on, accent);
+        draw_jewel_led(p, led, 3.0, on_t, accent);
         silkscreen_text(
             p,
             pos2(led.x + 9.0, rect.center().y),
             Align2::LEFT_CENTER,
             label,
             theme::font_silk(theme::FS_LABEL + 0.5),
-            if on { theme::TEXT } else { theme::TEXT_DIM },
+            lerp_color(theme::TEXT_DIM, theme::TEXT, on_t),
         );
     }
     focus_ring(ui, &resp);
@@ -405,29 +484,31 @@ pub fn segmented_mode(ui: &mut Ui, setter: &ParamSetter, param: &EnumParam<Mode>
                     let active = cur == m;
                     let (rect, resp) = ui.allocate_exact_size(vec2(62.0, theme::HIT - 4.0), Sense::click());
                     if ui.is_rect_visible(rect) {
+                        let act = fade(ui, resp.id.with("act"), active, 0.14);
+                        let hover = fade(ui, resp.id.with("hover"), resp.hovered() && !active, 0.1);
                         let p = ui.painter();
-                        if active {
-                            p.rect_filled(rect, 4.0, Color32::from_rgb(226, 226, 222));
-                            p.text(
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                label,
-                                theme::font_silk_bold(theme::FS_LABEL + 0.5),
-                                Color32::from_rgb(16, 17, 19),
-                            );
-                        } else {
-                            if resp.hovered() {
-                                p.rect_filled(rect, 4.0, Color32::from_white_alpha(12));
-                            }
-                            silkscreen_text(
-                                p,
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                label,
-                                theme::font_silk(theme::FS_LABEL + 0.5),
-                                theme::TEXT_DIM,
-                            );
+                        let key = Color32::from_rgb(226, 226, 222);
+                        let ink = Color32::from_rgb(16, 17, 19);
+                        if hover > 0.01 {
+                            p.rect_filled(rect, 4.0, Color32::from_white_alpha((12.0 * hover) as u8));
                         }
+                        if act > 0.01 {
+                            p.rect_filled(rect, 4.0, key.gamma_multiply(act));
+                        }
+                        let font = if act > 0.5 {
+                            theme::font_silk_bold(theme::FS_LABEL + 0.5)
+                        } else {
+                            theme::font_silk(theme::FS_LABEL + 0.5)
+                        };
+                        // The engraved shadow only belongs to the printed (unlit) legend.
+                        p.text(
+                            rect.center() + vec2(0.7, 0.9),
+                            Align2::CENTER_CENTER,
+                            label,
+                            font.clone(),
+                            Color32::from_black_alpha((170.0 * (1.0 - act)) as u8),
+                        );
+                        p.text(rect.center(), Align2::CENTER_CENTER, label, font, lerp_color(theme::TEXT_DIM, ink, act));
                     }
                     focus_ring(ui, &resp);
                     if resp.clicked() && !active {
@@ -514,7 +595,9 @@ pub fn led_channel_panel(
         for row in 0..ROWS {
             for col in 0..COLS {
                 let center = pos2(grid.left() + (col as f32 + 0.5) * pitch_x, grid.top() + (row as f32 + 0.5) * PITCH_Y);
-                draw_jewel_led(p, center, 2.6, row * COLS + col < shown, opts.accent);
+                let idx = row * COLS + col;
+                let lit = fade(ui, hit_id.with(idx), idx < shown, 0.1);
+                draw_jewel_led(p, center, 2.6, lit, opts.accent);
             }
         }
         let readout = Rect::from_center_size(
@@ -620,6 +703,18 @@ fn dial_dir(norm: f32) -> egui::Vec2 {
     vec2(ang.sin(), -ang.cos())
 }
 
+/// How lit the scale segment at `t` is for a knob at `norm` (0..1). Each segment fades in over a
+/// short span of the value rather than flipping, so a moving knob lights its ring smoothly.
+fn segment_cover(norm: f32, t: f32, bipolar: bool) -> f32 {
+    let cover = |d: f32| (d * 30.0 + 1.0).clamp(0.0, 1.0);
+    if bipolar {
+        let (dn, dt) = (norm - 0.5, t - 0.5);
+        if dn * dt >= 0.0 { cover(dn.abs() - dt.abs()) } else { 0.0 }
+    } else {
+        cover(norm - t)
+    }
+}
+
 fn paint_contact_shadow(painter: &Painter, center: Pos2, radius: f32, lift: f32) {
     let dx = -LIGHT_X * lift;
     let dy = -LIGHT_Y * lift;
@@ -720,24 +815,24 @@ pub fn rotary_knob<P: Param<Plain = f32>>(
             );
         }
 
+        // Segments and pointer follow an eased copy of the value, so quantized steps (Summing's
+        // 1/32), typed values, resets and host automation glide instead of jumping.
+        let shown_norm = ui
+            .ctx()
+            .animate_value_with_time(hit_id.with("norm"), norm, glide(ui, if resp.dragged() { 0.07 } else { 0.15 }));
+        let norm = shown_norm;
         // Scale segments light up to the value; a drag lights them in the accent colour.
         let lit_col = if !opts.enabled {
             theme::TEXT_MUTED
-        } else if resp.dragged() {
-            opts.accent
         } else {
-            theme::TEXT
+            lerp_color(theme::TEXT, opts.accent, fade(ui, hit_id.with("drag"), resp.dragged(), 0.12))
         };
         for i in 0..=10 {
             let t = i as f32 / 10.0;
-            let lit = if opts.bipolar {
-                (t - 0.5).abs() <= (norm - 0.5).abs() + 1e-4 && (t - 0.5) * (norm - 0.5) >= 0.0
-            } else {
-                t <= norm + 1e-4
-            };
+            let amount = segment_cover(norm, t, opts.bipolar);
             let d = dial_dir(t);
             let outer = if opts.bipolar && i == 5 { ring_out + 3.0 } else { ring_out };
-            let col = if lit { lit_col } else { theme::SCALE_DIM };
+            let col = lerp_color(theme::SCALE_DIM, lit_col, amount);
             p.line_segment(
                 [center + d * ring_in, center + d * outer],
                 Stroke::new(if hero { 2.0_f32 } else { 1.6_f32 }, col),
@@ -1009,6 +1104,9 @@ pub fn analog_vu_meter(ui: &mut Ui, rms: f32, peak_ratio: f32, clip_lit: bool, b
     );
     if bus_mode {
         let (hf, htext) = headroom_readout(peak_ratio, clip_lit);
+        let ctx = ui.ctx();
+        let hf = ctx.animate_value_with_time(egui::Id::new("headroom_fill"), hf, glide(ui, 0.08));
+        let clip_led = ctx.animate_bool_with_time(egui::Id::new("clip_led"), clip_lit, glide(ui, 0.15));
         let hr = Rect::from_min_size(pos2(win.right() - 116.0, bar_y - 4.0), vec2(52.0, 8.0));
         p.rect_filled(hr, 2.0, theme::TRACK_BG);
         if hf > 0.0 {
@@ -1024,7 +1122,7 @@ pub fn analog_vu_meter(ui: &mut Ui, rms: f32, peak_ratio: f32, clip_lit: bool, b
             FontId::monospace(theme::FS_CAPTION),
             if clip_lit { theme::RED } else { theme::TEXT_DIM },
         );
-        draw_jewel_led(p, pos2(win.right() - 7.0, bar_y), 3.4, clip_lit, theme::RED);
+        draw_jewel_led(p, pos2(win.right() - 7.0, bar_y), 3.4, clip_led, theme::RED);
     } else {
         silkscreen_text(
             p,
@@ -1040,6 +1138,21 @@ pub fn analog_vu_meter(ui: &mut Ui, rms: f32, peak_ratio: f32, clip_lit: bool, b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn segments_fade_in_order_and_match_the_old_flip_at_rest() {
+        // Unipolar: lit up to the value, dark above, a partial value in between while moving.
+        assert_eq!(segment_cover(0.5, 0.3, false), 1.0);
+        assert_eq!(segment_cover(0.5, 0.5, false), 1.0);
+        assert_eq!(segment_cover(0.5, 0.6, false), 0.0);
+        let mid = segment_cover(0.49, 0.5, false);
+        assert!(mid > 0.0 && mid < 1.0, "mid={mid}");
+        // Bipolar: fills outward from the centre on the side of the value only.
+        assert_eq!(segment_cover(0.5, 0.5, true), 1.0);
+        assert_eq!(segment_cover(0.8, 0.7, true), 1.0);
+        assert_eq!(segment_cover(0.8, 0.3, true), 0.0);
+        assert_eq!(segment_cover(0.2, 0.3, true), 1.0);
+    }
 
     #[test]
     fn vu_zero_sits_at_minus_18_dbfs() {

@@ -63,6 +63,9 @@ pub struct ConsoleSumParams {
     /// Packed (stamp, step) of this instance's last Summing change; decides who wins on reload.
     #[persist = "link-state"]
     pub(crate) link_state: Arc<AtomicU64>,
+    /// Editor animation smoothing in per-mille (0 = instant). GUI only, not a host parameter.
+    #[persist = "glide"]
+    pub(crate) glide: Arc<AtomicU32>,
 }
 
 /// RMS over every channel of a block, for the meters. A non-finite result reads as silence.
@@ -123,6 +126,7 @@ impl Default for ConsoleSumParams {
             link: BoolParam::new("Link", true),
             auto_ch: BoolParam::new("Auto", true),
             link_state: Arc::new(AtomicU64::new(0)),
+            glide: Arc::new(AtomicU32::new(editor::GLIDE_DEFAULT)),
         }
     }
 }

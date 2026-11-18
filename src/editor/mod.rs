@@ -17,6 +17,8 @@ const PEAK_DECAY_TAU: f32 = 0.25;
 /// VU ballistics: 300 ms rise, 1 s fall.
 const VU_RISE: f32 = 0.3;
 const VU_FALL: f32 = 1.0;
+/// Default animation smoothing (per-mille), see `widgets::glide_slider`.
+pub(crate) const GLIDE_DEFAULT: u32 = widgets::GLIDE_DEFAULT;
 /// Height of the bottom nameplate strip.
 const PLATE_H: f32 = 34.0;
 
@@ -61,6 +63,7 @@ pub fn create(
         EditorState::default(),
         |ctx, _state| theme::apply(ctx),
         move |ctx, setter, ui_state| {
+            widgets::set_glide(ctx, params.glide.load(Ordering::Relaxed));
             let clipped = clip.swap(false, Ordering::Relaxed);
             let raw_peak = f32::from_bits(bus_peak.swap(0, Ordering::Relaxed));
             let ch_rms = f32::from_bits(channel_rms.load(Ordering::Relaxed));
@@ -112,6 +115,9 @@ pub fn create(
                                 ui.add_space(8.0);
                                 draw_channel_guide(ui);
                             }
+                            ui.add_space(8.0);
+
+                            widgets::glide_slider(ui, &params.glide);
                             ui.add_space(8.0);
 
                             draw_bottom_bay(ui, setter, &params);
