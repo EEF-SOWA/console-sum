@@ -492,7 +492,7 @@ fn draw_bottom_bay(
                 .on_hover_text("Reroll this instance's component tolerances")
                 .clicked()
             {
-                widgets::set(setter, &params.seed, next_seed(seed, 1));
+                widgets::set(setter, &params.seed, random_seed());
             }
             if widgets::chip(ui, "<", false, theme::ACCENT, 32.0)
                 .on_hover_text("Previous unit seed")
@@ -547,6 +547,20 @@ pub(crate) fn effective_summing(
 
 pub(crate) fn next_seed(seed: i32, delta: i32) -> i32 {
     (seed + delta).rem_euclid(65536)
+}
+
+/// Uniform seed for the RND button, so each roll lands on a different unit.
+pub(crate) fn random_seed() -> i32 {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = RandomState::new().build_hasher();
+    h.write_u64(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0),
+    );
+    (h.finish() % 65535) as i32 + 1
 }
 
 #[cfg(test)]
@@ -609,5 +623,20 @@ mod tests {
         assert_eq!(next_seed(0, -1), 65535);
         assert_eq!(next_seed(65535, 1), 0);
         assert_eq!(next_seed(41, 1), 42);
+    }
+
+    #[test]
+    fn random_seed_avoids_the_calibrated_unit() {
+        for _ in 0..64 {
+            assert!((1..=65535).contains(&random_seed()));
+        }
+    }
+
+    #[test]
+    fn typed_values_follow_the_readout_unit() {
+        assert_eq!(widgets::parse_typed("35 %", "42"), Some(0.42));
+        assert_eq!(widgets::parse_typed("0.0 dB", "-3.5"), Some(-3.5));
+        assert_eq!(widgets::parse_typed("0.0 dB", "1,5"), Some(1.5));
+        assert_eq!(widgets::parse_typed("35 %", "abc"), None);
     }
 }

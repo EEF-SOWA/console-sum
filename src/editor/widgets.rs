@@ -2,8 +2,8 @@ use std::f32::consts::TAU;
 
 use nih_plug::prelude::{BoolParam, EnumParam, IntParam, Param, ParamSetter};
 use nih_plug_egui::egui::{
-    self, emath, pos2, vec2, Align2, Color32, FontId, Key, Mesh, Painter, Pos2, Rect, Response,
-    Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui,
+    self, emath, pos2, vec2, Align, Align2, Color32, FontId, Key, Mesh, Painter, Pos2, Rect,
+    Response, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui,
 };
 
 use super::super::Mode;
@@ -18,6 +18,23 @@ struct DragState {
     active: bool,
     start_norm: f32,
     accum: f32,
+}
+
+/// Inline numeric entry opened by a double click on a value window.
+#[derive(Clone, Default)]
+pub(crate) struct EditState {
+    pub text: String,
+    pub fresh: bool,
+}
+
+/// Typed numbers use the unit shown in the readout: percent divides by 100, dB stays plain.
+pub(crate) fn parse_typed(display: &str, typed: &str) -> Option<f32> {
+    let cleaned: String = typed
+        .chars()
+        .filter(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | ','))
+        .collect();
+    let n: f32 = cleaned.replace(',', ".").parse().ok()?;
+    Some(if display.contains('%') { n / 100.0 } else { n })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -461,18 +478,30 @@ pub fn led_channel_panel(
         hit_id,
         if opts.enabled { Sense::click_and_drag() } else { Sense::hover() },
     );
-    if resp.drag_started() || resp.clicked() {
+    let edit_id = hit_id.with(0xED17);
+    let editing = ui.data(|d| d.get_temp::<EditState>(edit_id)).is_some();
+    if resp.double_clicked() && !editing {
+        ui.data_mut(|d| {
+            d.insert_temp(edit_id, EditState { text: shown.to_string(), fresh: true });
+        });
+    } else if resp.clicked() && ui.input(|i| i.modifiers.ctrl || i.modifiers.command) {
         setter.begin_set_parameter(param);
-    }
-    if resp.dragged() || resp.clicked() {
-        if let Some(p) = resp.interact_pointer_pos() {
-            let col = ((p.x - grid.left()) / pitch_x).floor().clamp(0.0, (COLS - 1) as f32) as i32;
-            let row = ((p.y - grid.top()) / PITCH_Y).floor().clamp(0.0, (ROWS - 1) as f32) as i32;
-            setter.set_parameter(param, (row * COLS + col + 1).clamp(1, LAMPS));
-        }
-    }
-    if resp.drag_stopped() || resp.clicked() {
+        setter.set_parameter(param, param.preview_plain(param.default_normalized_value()));
         setter.end_set_parameter(param);
+    } else {
+        if resp.drag_started() || resp.clicked() {
+            setter.begin_set_parameter(param);
+        }
+        if resp.dragged() || resp.clicked() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                let col = ((p.x - grid.left()) / pitch_x).floor().clamp(0.0, (COLS - 1) as f32) as i32;
+                let row = ((p.y - grid.top()) / PITCH_Y).floor().clamp(0.0, (ROWS - 1) as f32) as i32;
+                setter.set_parameter(param, (row * COLS + col + 1).clamp(1, LAMPS));
+            }
+        }
+        if resp.drag_stopped() || resp.clicked() {
+            setter.end_set_parameter(param);
+        }
     }
     if ui.is_rect_visible(cell) {
         let p = ui.painter();
@@ -488,8 +517,38 @@ pub fn led_channel_panel(
                 draw_jewel_led(p, center, 2.6, row * COLS + col < shown, opts.accent);
             }
         }
-        let font = theme::font_silk_bold(theme::FS_CAPTION);
-        silkscreen_text(p, pos2(cell.center().x, cell.top() + 84.0), Align2::CENTER_CENTER, &format!("{shown} ch"), font, theme::TEXT);
+        let readout = Rect::from_center_size(
+            pos2(cell.center().x, cell.top() + 84.0),
+            vec2(cell_w - 8.0, 16.0),
+        );
+        if let Some(mut st) = ui.data(|d| d.get_temp::<EditState>(edit_id)) {
+            let te = egui::TextEdit::singleline(&mut st.text)
+                .id(edit_id)
+                .frame(false)
+                .horizontal_align(Align::Center)
+                .desired_width(cell_w - 14.0)
+                .text_color(theme::TEXT);
+            let te_resp = ui.put(readout, te);
+            if st.fresh {
+                te_resp.request_focus();
+                st.fresh = false;
+            }
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                ui.data_mut(|d| d.remove_temp::<EditState>(edit_id));
+            } else if te_resp.lost_focus() {
+                if let Ok(n) = st.text.trim().parse::<i32>() {
+                    setter.begin_set_parameter(param);
+                    setter.set_parameter(param, n.clamp(1, LAMPS));
+                    setter.end_set_parameter(param);
+                }
+                ui.data_mut(|d| d.remove_temp::<EditState>(edit_id));
+            } else {
+                ui.data_mut(|d| d.insert_temp(edit_id, st));
+            }
+        } else {
+            let font = theme::font_silk_bold(theme::FS_CAPTION);
+            silkscreen_text(p, pos2(cell.center().x, cell.top() + 84.0), Align2::CENTER_CENTER, &format!("{shown} ch"), font, theme::TEXT);
+        }
     }
     focus_ring(ui, &resp);
 }
@@ -500,7 +559,7 @@ fn handle_knob_input<P: Param>(
     setter: &ParamSetter,
     param: &P,
     current_norm: f32,
-    mut on_commit: impl FnMut(P::Plain),
+    on_commit: &mut impl FnMut(P::Plain),
 ) {
     let id = resp.id;
     let mut state = ui.data(|d| d.get_temp::<DragState>(id)).unwrap_or_default();
@@ -510,7 +569,7 @@ fn handle_knob_input<P: Param>(
     }
 
     let mut next_norm = None;
-    if resp.double_clicked() || (resp.clicked() && ui.input(|i| i.modifiers.command)) {
+    if resp.clicked() && ui.input(|i| i.modifiers.ctrl || i.modifiers.command) {
         next_norm = Some(param.default_normalized_value());
     } else if resp.dragged() {
         let sens = if ui.input(|i| i.modifiers.shift) { 0.001 } else { 0.0045 };
@@ -574,13 +633,13 @@ fn paint_contact_shadow(painter: &Painter, center: Pos2, radius: f32, lift: f32)
 
 /// bx_console-style knob: a black plastic cap in a ring of scale segments that light up with the
 /// value, a white pointer, and a recessed readout window below.
-pub fn rotary_knob<P: Param>(
+pub fn rotary_knob<P: Param<Plain = f32>>(
     ui: &mut Ui,
     setter: &ParamSetter,
     param: &P,
     opts: KnobOptions<'_>,
     cell_w: f32,
-    on_commit: impl FnMut(P::Plain),
+    mut on_commit: impl FnMut(P::Plain),
 ) {
     let norm = opts
         .override_norm
@@ -620,11 +679,14 @@ pub fn rotary_knob<P: Param>(
     } else {
         resp
     };
-    if opts.enabled && (resp.clicked() || resp.drag_started()) {
-        resp.request_focus();
-    }
-    if opts.enabled {
-        handle_knob_input(ui, &resp, setter, param, norm, on_commit);
+    let edit_id = hit_id.with(0xED17);
+    let editing = ui.data(|d| d.get_temp::<EditState>(edit_id)).is_some();
+    if opts.enabled && resp.double_clicked() && !editing {
+        ui.data_mut(|d| {
+            d.insert_temp(edit_id, EditState { text: param.to_string(), fresh: true });
+        });
+    } else if opts.enabled && !editing {
+        handle_knob_input(ui, &resp, setter, param, norm, &mut on_commit);
     }
 
     if ui.is_rect_visible(cell) {
@@ -691,25 +753,39 @@ pub fn rotary_knob<P: Param>(
 
         paint_contact_shadow(p, center, cap_r + 1.0, if hero { 4.0 } else { 2.5 });
 
-        // Black plastic cap, lit on the upper-left edge and dark on the lower-right.
-        let segs = 36;
+        // Black plastic cap: a radial dome lit from the upper left, dark at the rim.
+        let segs = 72;
+        let dome = center + vec2(LIGHT_X, LIGHT_Y) * cap_r * 0.24;
         let ring: Vec<(Pos2, Color32)> = (0..segs)
             .map(|s| {
                 let a = s as f32 / segs as f32 * TAU;
                 let (sn, cs) = a.sin_cos();
                 let lit = (0.5 + 0.5 * light_dot(cs, sn)).clamp(0.0, 1.0);
-                (center + vec2(cs, sn) * cap_r, lerp_color(theme::TRACK_BG, theme::KNOB_CAP, lit))
+                let edge = lerp_color(Color32::from_rgb(8, 9, 11), theme::KNOB_CAP, 0.30 + 0.40 * lit);
+                (center + vec2(cs, sn) * cap_r, edge)
             })
             .collect();
-        fill_fan(p, center, theme::TRACK_BG, &ring);
-        p.circle_stroke(center, cap_r, Stroke::new(1.0_f32, Color32::from_black_alpha(200)));
-        let arc: Vec<Pos2> = (0..=8)
+        fill_fan(p, dome, lerp_color(theme::KNOB_CAP, Color32::from_rgb(84, 88, 96), 0.60), &ring);
+        // Machined rim: dark outline, thin inner catch-light, shadow under the bottom edge.
+        p.circle_stroke(center, cap_r, Stroke::new(1.2_f32, Color32::from_black_alpha(215)));
+        p.circle_stroke(center, cap_r - 1.0, Stroke::new(0.8_f32, Color32::from_white_alpha(22)));
+        let arc: Vec<Pos2> = (0..=10)
             .map(|i| {
-                let a = (-150.0_f32 + 90.0 * i as f32 / 8.0).to_radians();
-                center + vec2(a.cos(), a.sin()) * (cap_r - 2.0)
+                let a = (-170.0_f32 + 110.0 * i as f32 / 10.0).to_radians();
+                center + vec2(a.cos(), a.sin()) * (cap_r - 2.4)
             })
             .collect();
-        p.add(Shape::line(arc, Stroke::new(1.0_f32, Color32::from_white_alpha(34))));
+        p.add(Shape::line(arc, Stroke::new(1.2_f32, Color32::from_white_alpha(46))));
+        let shade: Vec<Pos2> = (0..=10)
+            .map(|i| {
+                let a = (20.0_f32 + 110.0 * i as f32 / 10.0).to_radians();
+                center + vec2(a.cos(), a.sin()) * (cap_r - 2.4)
+            })
+            .collect();
+        p.add(Shape::line(shade, Stroke::new(1.2_f32, Color32::from_black_alpha(90))));
+        // Specular glint on the lit shoulder.
+        let glint = center + vec2(LIGHT_X, LIGHT_Y) * cap_r * 0.55;
+        fill_radial_bloom(p, glint, cap_r * 0.34, Color32::from_white_alpha(44), Color32::TRANSPARENT);
 
         // White pointer on the cap.
         let dir = dial_dir(norm);
@@ -724,13 +800,41 @@ pub fn rotary_knob<P: Param>(
             vec2(pill_w, pill_h),
         );
         draw_milled_well(p, pill, 3.0);
-        p.text(
-            pill.center(),
-            Align2::CENTER_CENTER,
-            val_text,
-            FontId::monospace(val_fs),
-            if opts.enabled { theme::TEXT } else { theme::TEXT_MUTED },
-        );
+        if let Some(mut st) = ui.data(|d| d.get_temp::<EditState>(edit_id)) {
+            let te = egui::TextEdit::singleline(&mut st.text)
+                .id(edit_id)
+                .frame(false)
+                .horizontal_align(Align::Center)
+                .desired_width(pill_w - 10.0)
+                .text_color(theme::TEXT);
+            let te_resp = ui.put(pill.shrink2(vec2(2.0, 1.0)), te);
+            if st.fresh {
+                te_resp.request_focus();
+                st.fresh = false;
+            }
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                ui.data_mut(|d| d.remove_temp::<EditState>(edit_id));
+            } else if te_resp.lost_focus() {
+                if let Some(plain) = parse_typed(&param.to_string(), &st.text) {
+                    let plain = param.preview_plain(param.preview_normalized(plain));
+                    setter.begin_set_parameter(param);
+                    setter.set_parameter(param, plain);
+                    setter.end_set_parameter(param);
+                    on_commit(plain);
+                }
+                ui.data_mut(|d| d.remove_temp::<EditState>(edit_id));
+            } else {
+                ui.data_mut(|d| d.insert_temp(edit_id, st));
+            }
+        } else {
+            p.text(
+                pill.center(),
+                Align2::CENTER_CENTER,
+                val_text,
+                FontId::monospace(val_fs),
+                if opts.enabled { theme::TEXT } else { theme::TEXT_MUTED },
+            );
+        }
     }
     if opts.enabled {
         focus_ring(ui, &resp);
