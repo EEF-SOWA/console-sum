@@ -3,6 +3,8 @@ mod editor;
 mod hysteresis;
 mod link;
 
+pub use editor::STANDALONE;
+
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -63,9 +65,6 @@ pub struct ConsoleSumParams {
     /// Packed (stamp, step) of this instance's last Summing change; decides who wins on reload.
     #[persist = "link-state"]
     pub(crate) link_state: Arc<AtomicU64>,
-    /// Editor animation smoothing in per-mille (0 = instant). GUI only, not a host parameter.
-    #[persist = "glide"]
-    pub(crate) glide: Arc<AtomicU32>,
 }
 
 /// RMS over every channel of a block, for the meters. A non-finite result reads as silence.
@@ -97,7 +96,7 @@ fn pct_parse_arc() -> StringToValue {
 impl Default for ConsoleSumParams {
     fn default() -> Self {
         Self {
-            editor_state: EguiState::from_size(384, 588),
+            editor_state: EguiState::from_size(384, 624),
             summing: FloatParam::new("Summing", 0.35, FloatRange::Linear { min: 0.0, max: 1.0 })
                 // DSP quantizes to 1/32 so channel and bus agree; show the same steps.
                 .with_step_size(1.0 / 32.0)
@@ -126,7 +125,6 @@ impl Default for ConsoleSumParams {
             link: BoolParam::new("Link", true),
             auto_ch: BoolParam::new("Auto", true),
             link_state: Arc::new(AtomicU64::new(0)),
-            glide: Arc::new(AtomicU32::new(editor::GLIDE_DEFAULT)),
         }
     }
 }

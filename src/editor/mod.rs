@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nih_plug::prelude::{Editor, Param};
-use nih_plug_egui::{create_egui_editor, egui};
+use nih_plug_egui::{create_egui_editor, egui, resizable_window::ResizableWindow};
 
 use super::{link, publish_summing, ConsoleSumParams, Mode};
 use widgets::{KnobOptions, KnobSize};
@@ -17,10 +17,12 @@ const PEAK_DECAY_TAU: f32 = 0.25;
 /// VU ballistics: 300 ms rise, 1 s fall.
 const VU_RISE: f32 = 0.3;
 const VU_FALL: f32 = 1.0;
-/// Default animation smoothing (per-mille), see `widgets::glide_slider`.
-pub(crate) const GLIDE_DEFAULT: u32 = widgets::GLIDE_DEFAULT;
 /// Height of the bottom nameplate strip.
 const PLATE_H: f32 = 34.0;
+/// Set by the standalone binary before it starts.
+pub static STANDALONE: AtomicBool = AtomicBool::new(false);
+/// Smallest window the corner drag can shrink to (the body scrolls vertically).
+const MIN_SIZE: (f32, f32) = (384.0, 360.0);
 
 pub struct EditorState {
     last_clip: Option<Instant>,
@@ -59,11 +61,10 @@ pub fn create(
 ) -> Option<Box<dyn Editor>> {
     let state = params.editor_state.clone();
     create_egui_editor(
-        state,
+        state.clone(),
         EditorState::default(),
         |ctx, _state| theme::apply(ctx),
         move |ctx, setter, ui_state| {
-            widgets::set_glide(ctx, params.glide.load(Ordering::Relaxed));
             let clipped = clip.swap(false, Ordering::Relaxed);
             let raw_peak = f32::from_bits(bus_peak.swap(0, Ordering::Relaxed));
             let ch_rms = f32::from_bits(channel_rms.load(Ordering::Relaxed));
@@ -74,56 +75,60 @@ pub fn create(
                 .chassis_tex
                 .get_or_insert_with(|| widgets::bake_chassis_texture(ctx));
 
-            egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(theme::BG).inner_margin(8))
-                .show(ctx, |ui| {
-                    let chassis = ui.available_rect_before_wrap();
-                    widgets::draw_chassis(ui.painter(), chassis, tex);
-                    let plate = egui::Rect::from_min_max(
-                        egui::pos2(chassis.left(), chassis.bottom() - PLATE_H),
-                        chassis.right_bottom(),
-                    );
-                    widgets::draw_bottom_plate(ui.painter(), plate, plate_tag(&params, bus));
-                    let body = egui::Rect::from_min_max(
-                        chassis.left_top() + egui::vec2(12.0, 12.0),
-                        egui::pos2(chassis.right() - 12.0, plate.top() - 8.0),
-                    );
+            let draw = |ui: &mut egui::Ui| {
+                let chassis = ui.max_rect().shrink(8.0);
+                widgets::draw_chassis(ui.painter(), chassis, tex);
+                let plate = egui::Rect::from_min_max(
+                    egui::pos2(chassis.left(), chassis.bottom() - PLATE_H),
+                    chassis.right_bottom(),
+                );
+                widgets::draw_bottom_plate(ui.painter(), plate, plate_tag(&params, bus));
+                let body = egui::Rect::from_min_max(
+                    chassis.left_top() + egui::vec2(12.0, 12.0),
+                    egui::pos2(chassis.right() - 12.0, plate.top() - 8.0),
+                );
 
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-                        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                            ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
-                            draw_header(ui, setter, &params, bus);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
+                        draw_header(ui, setter, &params, bus);
+                        ui.add_space(8.0);
+
+                        let vu = if bus { ui_state.bus_vu } else { ui_state.ch_vu };
+                        widgets::analog_vu_meter(ui, vu, ui_state.peak_hold, lit, bus);
+                        ui.add_space(8.0);
+
+                        widgets::section_rule(ui, if bus { "MIX BUS" } else { "CHANNEL INPUT" });
+                        ui.add_space(6.0);
+
+                        draw_hero_knobs(ui, setter, &params, bus);
+                        ui.add_space(8.0);
+
+                        if bus {
+                            draw_bus_presets(ui, setter, &params);
                             ui.add_space(8.0);
-
-                            let vu = if bus { ui_state.bus_vu } else { ui_state.ch_vu };
-                            widgets::analog_vu_meter(ui, vu, ui_state.peak_hold, lit, bus);
+                            draw_bus_utilities(ui, setter, &params);
+                        } else {
+                            draw_channel_actions(ui, setter, &params);
                             ui.add_space(8.0);
+                            draw_channel_guide(ui);
+                        }
+                        // The switch bay sits on the bottom edge of the panel in both modes.
+                        ui.add_space((ui.available_height() - theme::HIT - 4.0).max(8.0));
 
-                            ui.add_space(4.0);
-                            widgets::engraved_divider(ui);
-                            ui.add_space(8.0);
-
-                            draw_hero_knobs(ui, setter, &params, bus);
-                            ui.add_space(8.0);
-
-                            if bus {
-                                draw_bus_presets(ui, setter, &params);
-                                ui.add_space(8.0);
-                                draw_bus_utilities(ui, setter, &params);
-                            } else {
-                                draw_channel_actions(ui, setter, &params);
-                                ui.add_space(8.0);
-                                draw_channel_guide(ui);
-                            }
-                            ui.add_space(8.0);
-
-                            widgets::glide_slider(ui, &params.glide);
-                            ui.add_space(8.0);
-
-                            draw_bottom_bay(ui, setter, &params);
-                        });
+                        draw_bottom_bay(ui, setter, &params);
                     });
                 });
+            };
+            // shortcut: the standalone wrapper only resizes its outer window, not the editor view,
+            // so the resize corner is for plugin hosts only.
+            if STANDALONE.load(Ordering::Relaxed) {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ctx, draw);
+            } else {
+                ResizableWindow::new("console-sum-resize")
+                    .min_size(egui::vec2(MIN_SIZE.0, MIN_SIZE.1))
+                    .show(ctx, &state, draw);
+            }
         },
     )
 }
@@ -224,6 +229,7 @@ fn draw_hero_knobs(
                     label: "DRIVE",
                     badge: None,
                     accent: theme::ACCENT,
+                    cap: theme::CAP_AMOUNT,
                     size: KnobSize::Hero,
                     bipolar: false,
                     unity_norm: None,
@@ -243,6 +249,7 @@ fn draw_hero_knobs(
                     label: "FADER",
                     badge: None,
                     accent: theme::ACCENT,
+                    cap: theme::CAP_LEVEL,
                     size: KnobSize::Hero,
                     bipolar: false,
                     unity_norm: Some(params.fader.preview_normalized(0.0)),
@@ -263,6 +270,7 @@ fn draw_hero_knobs(
                 label: "SUMMING",
                 badge,
                 accent: if linked { theme::LED_GREEN } else { theme::ACCENT },
+                cap: theme::CAP_AMOUNT,
                 size: KnobSize::Hero,
                 bipolar: false,
                 unity_norm: None,
@@ -313,40 +321,15 @@ fn subpanel(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
 }
 
 fn draw_channel_guide(ui: &mut egui::Ui) {
-    subpanel(ui, |ui| {
+    widgets::section_rule(ui, "GAIN STAGING");
+    ui.add_space(6.0);
+    for line in ["INSERT PRE-FADER · MIX WITH THE FADER ABOVE", "PEAKS NEAR 0 VU (-18 dBFS) · MATCH SUMMING TO THE BUS"] {
         ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new("GAIN STAGING")
-                    .font(theme::font_silk_bold(theme::FS_LABEL))
-                    .color(theme::TEXT_DIM),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    egui::RichText::new("PRE-ENCODER")
-                        .font(theme::font_silk(theme::FS_CAPTION))
-                        .color(theme::TEXT_MUTED),
-                );
-            });
+            ui.add_space(2.0);
+            ui.label(egui::RichText::new(line).font(theme::font_silk(theme::FS_LABEL)).color(theme::TEXT_MUTED));
         });
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new("Insert pre-fader on tracks. Mix with Fader above.")
-                .color(theme::TEXT_DIM),
-        );
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new("Aim peaks around 0 VU (-18 dBFS) and match Summing to Bus.")
-                .small()
-                .color(theme::TEXT_MUTED),
-        );
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new("Path: Input -> Fader -> Pre-Emphasis -> Cubic Encode")
-                .monospace()
-                .small()
-                .color(theme::TEXT_MUTED),
-        );
-    });
+        ui.add_space(2.0);
+    }
 }
 
 fn draw_bus_presets(
@@ -399,9 +382,10 @@ fn draw_bus_utilities(
                 setter,
                 &params.channels,
                 KnobOptions {
-                    label: "CH",
+                    label: "CHANNELS",
                     badge: ch_badge,
                     accent: if auto_active { theme::LED_GREEN } else { theme::ACCENT },
+                    cap: theme::CAP_AUX,
                     size: KnobSize::Utility,
                     bipolar: false,
                     unity_norm: None,
@@ -421,6 +405,7 @@ fn draw_bus_utilities(
                     label: "OUTPUT",
                     badge: None,
                     accent: theme::ACCENT,
+                    cap: theme::CAP_LEVEL,
                     size: KnobSize::Utility,
                     bipolar: true,
                     unity_norm: None,
@@ -440,6 +425,7 @@ fn draw_bus_utilities(
                     label: "BLEED",
                     badge: None,
                     accent: theme::ACCENT,
+                    cap: theme::CAP_AUX,
                     size: KnobSize::Utility,
                     bipolar: false,
                     unity_norm: None,
@@ -459,6 +445,7 @@ fn draw_bus_utilities(
                     label: "LOAD",
                     badge: None,
                     accent: theme::ACCENT,
+                    cap: theme::CAP_AUX,
                     size: KnobSize::Utility,
                     bipolar: false,
                     unity_norm: None,
@@ -480,38 +467,37 @@ fn draw_bottom_bay(
 ) {
     let seed = params.seed.value();
     ui.horizontal(|ui| {
-        ui.add_space(12.0);
+        ui.add_space(4.0);
         ui.spacing_mut().item_spacing.x = 4.0;
-        widgets::pill_toggle(ui, setter, &params.clean, "CLEAN", theme::LED_GREEN);
-        widgets::pill_toggle(ui, setter, &params.link, "LINK", theme::LED_GREEN);
+        widgets::pill_toggle(ui, setter, &params.clean, "CLEAN", theme::LED_GREEN)
+            .on_hover_text("Cubic pair only: no transformer, EQ tolerance, crosstalk or noise");
+        widgets::pill_toggle(ui, setter, &params.link, "LINK", theme::LED_GREEN)
+            .on_hover_text("Share Summing with every instance in this session");
 
+        // Which console unit this instance is: a stepper, like a channel-number selector.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(12.0);
-            if widgets::chip(ui, "0", seed == 0, theme::LED_GREEN, 32.0)
-                .on_hover_text("Reset to calibrated Unit #0")
+            ui.add_space(4.0);
+            if widgets::chip(ui, "RND", false, theme::ACCENT, 44.0)
+                .on_hover_text("Pick a random unit: slightly different EQ, gain, harmonics and noise")
+                .clicked()
+            {
+                widgets::set(setter, &params.seed, random_seed());
+            }
+            if widgets::chip(ui, ">", false, theme::ACCENT, 32.0).on_hover_text("Next unit").clicked() {
+                widgets::set(setter, &params.seed, next_seed(seed, 1));
+            }
+            let unit = if seed == 0 { String::from("CAL") } else { format!("{seed:02}") };
+            if widgets::chip(ui, &unit, seed == 0, theme::LED_GREEN, 40.0)
+                .on_hover_text("This instance's console unit. Click to return to the calibrated unit (CAL)")
                 .clicked()
                 && seed != 0
             {
                 widgets::set(setter, &params.seed, 0);
             }
-            if widgets::chip(ui, "RND", false, theme::ACCENT, 44.0)
-                .on_hover_text("Reroll this instance's component tolerances")
-                .clicked()
-            {
-                widgets::set(setter, &params.seed, random_seed());
-            }
-            if widgets::chip(ui, "<", false, theme::ACCENT, 32.0)
-                .on_hover_text("Previous unit seed")
-                .clicked()
-            {
+            if widgets::chip(ui, "<", false, theme::ACCENT, 32.0).on_hover_text("Previous unit").clicked() {
                 widgets::set(setter, &params.seed, next_seed(seed, -1));
             }
-            ui.label(
-                egui::RichText::new(format!("#{seed}"))
-                    .monospace()
-                    .small()
-                    .color(theme::TEXT_DIM),
-            );
+            ui.label(egui::RichText::new("UNIT").font(theme::font_silk(theme::FS_LABEL)).color(theme::TEXT_DIM));
         });
     });
 }
@@ -551,8 +537,11 @@ pub(crate) fn effective_summing(
     (own_summing, false)
 }
 
+/// Units shown on the panel: CAL (0) and 1..=99. The parameter itself still accepts 0..=65535.
+const UNITS: i32 = 100;
+
 pub(crate) fn next_seed(seed: i32, delta: i32) -> i32 {
-    (seed + delta).rem_euclid(65536)
+    (seed + delta).rem_euclid(UNITS)
 }
 
 /// Uniform seed for the RND button, so each roll lands on a different unit.
@@ -566,7 +555,7 @@ pub(crate) fn random_seed() -> i32 {
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(0),
     );
-    (h.finish() % 65535) as i32 + 1
+    (h.finish() % (UNITS as u64 - 1)) as i32 + 1
 }
 
 #[cfg(test)]
@@ -626,15 +615,15 @@ mod tests {
 
     #[test]
     fn seed_navigation_wraps_cleanly() {
-        assert_eq!(next_seed(0, -1), 65535);
-        assert_eq!(next_seed(65535, 1), 0);
+        assert_eq!(next_seed(0, -1), 99);
+        assert_eq!(next_seed(99, 1), 0);
         assert_eq!(next_seed(41, 1), 42);
     }
 
     #[test]
     fn random_seed_avoids_the_calibrated_unit() {
         for _ in 0..64 {
-            assert!((1..=65535).contains(&random_seed()));
+            assert!((1..=99).contains(&random_seed()));
         }
     }
 

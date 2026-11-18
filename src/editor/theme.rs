@@ -7,43 +7,48 @@ use nih_plug_egui::egui::{
 
 /// Rack frame and the black gaps around the faceplate.
 pub const BG: Color32 = Color32::from_rgb(9, 10, 11);
-/// Charcoal textured faceplate, the base colour of the bx_console family.
-pub const PANEL_BG: Color32 = Color32::from_rgb(44, 46, 50);
-pub const SUBPANEL_BG: Color32 = Color32::from_rgb(34, 36, 40);
-pub const PANEL_BORDER: Color32 = Color32::from_rgb(12, 13, 15);
+/// RAF blue-grey faceplate, the paint of the Neve 80-series modules.
+pub const PANEL_BG: Color32 = Color32::from_rgb(68, 80, 92);
+pub const SUBPANEL_BG: Color32 = Color32::from_rgb(48, 57, 67);
+pub const PANEL_BORDER: Color32 = Color32::from_rgb(22, 26, 31);
 /// Interactive control outlines: at least 3:1 against the panels and the track.
-pub const CONTROL_BORDER: Color32 = Color32::from_rgb(120, 124, 132);
+pub const CONTROL_BORDER: Color32 = Color32::from_rgb(168, 174, 182);
 pub const TRACK_BG: Color32 = Color32::from_rgb(12, 13, 15);
 pub const CONTROL_BG: Color32 = Color32::from_rgb(40, 41, 46);
 /// Lit upper edge of the black plastic knob cap.
 pub const KNOB_CAP: Color32 = Color32::from_rgb(52, 54, 60);
 /// Unlit scale segments around a knob.
-pub const SCALE_DIM: Color32 = Color32::from_rgb(86, 89, 96);
+pub const SCALE_DIM: Color32 = Color32::from_rgb(40, 47, 55);
 
-/// VU meter: dark glass with light printing.
-pub const VU_LAMP: Color32 = Color32::from_rgb(52, 54, 58);
-pub const VU_FACE: Color32 = Color32::from_rgb(30, 31, 35);
-pub const VU_VIGNETTE: Color32 = Color32::from_rgb(22, 23, 26);
-pub const VU_FACE_EDGE: Color32 = Color32::from_rgb(66, 69, 76);
-pub const VU_INK: Color32 = Color32::from_rgb(232, 232, 228);
-pub const VU_RED: Color32 = Color32::from_rgb(255, 84, 70);
+/// VU meter: backlit cream face with black printing, red from 0 VU.
+pub const VU_LAMP: Color32 = Color32::from_rgb(248, 234, 192);
+pub const VU_FACE: Color32 = Color32::from_rgb(228, 208, 152);
+pub const VU_VIGNETTE: Color32 = Color32::from_rgb(190, 162, 106);
+pub const VU_FACE_EDGE: Color32 = Color32::from_rgb(52, 44, 32);
+pub const VU_INK: Color32 = Color32::from_rgb(24, 22, 20);
+pub const VU_RED: Color32 = Color32::from_rgb(160, 28, 22);
 
-/// Mint blue lamp: the one saturated colour, used for lit and selected states.
-pub const ACCENT: Color32 = Color32::from_rgb(44, 232, 205);
+/// Amber lamp: the one saturated colour, used for lit and selected states.
+pub const ACCENT: Color32 = Color32::from_rgb(255, 176, 64);
 /// Green lamp for secondary states.
-pub const LED_GREEN: Color32 = Color32::from_rgb(120, 220, 96);
+pub const LED_GREEN: Color32 = Color32::from_rgb(150, 236, 120);
 pub const RED: Color32 = Color32::from_rgb(255, 84, 70);
 
 /// Silkscreen ink.
-pub const TEXT: Color32 = Color32::from_rgb(236, 236, 232);
-pub const TEXT_DIM: Color32 = Color32::from_rgb(190, 191, 190);
-/// Secondary text: at least 4.5:1 against PANEL_BG, SUBPANEL_BG and TRACK_BG.
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(156, 158, 160);
+pub const TEXT: Color32 = Color32::from_rgb(244, 244, 240);
+pub const TEXT_DIM: Color32 = Color32::from_rgb(226, 229, 232);
+/// Secondary text: at least 4.5:1 against PANEL_BG (the lightest surface).
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(212, 216, 221);
 
 /// Type scale. Nothing smaller than FS_CAPTION for interactive labels/values.
-pub const FS_CAPTION: f32 = 10.5;
-pub const FS_LABEL: f32 = 11.5;
-pub const FS_VALUE: f32 = 13.0;
+pub const FS_CAPTION: f32 = 12.0;
+pub const FS_LABEL: f32 = 13.0;
+pub const FS_VALUE: f32 = 16.0;
+
+/// Knob cap tops, coded by function as on a Neve 8078 or SSL Bus+: red level, blue amount, steel aux.
+pub const CAP_LEVEL: Color32 = Color32::from_rgb(196, 58, 50);
+pub const CAP_AMOUNT: Color32 = Color32::from_rgb(52, 104, 190);
+pub const CAP_AUX: Color32 = Color32::from_rgb(98, 102, 110);
 
 /// Smallest hit height for any control.
 pub const HIT: f32 = 32.0;
@@ -98,8 +103,8 @@ pub fn apply(ctx: &egui::Context) {
     v.selection.stroke = Stroke::new(2.0_f32, TEXT);
     style.visuals = v;
     style.text_styles = [
-        (TextStyle::Small, FontId::proportional(FS_CAPTION)),
-        (TextStyle::Body, FontId::proportional(FS_LABEL)),
+        (TextStyle::Small, font_silk(FS_CAPTION)),
+        (TextStyle::Body, font_silk(FS_LABEL + 1.0)),
         (TextStyle::Button, font_silk(FS_LABEL + 0.5)),
         (TextStyle::Monospace, FontId::monospace(FS_LABEL)),
         (TextStyle::Heading, font_silk_bold(FS_VALUE)),

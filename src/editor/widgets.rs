@@ -47,6 +47,8 @@ pub struct KnobOptions<'a> {
     pub label: &'a str,
     pub badge: Option<(&'a str, Color32)>,
     pub accent: Color32,
+    /// Cap-top colour that codes the control's function (see `theme::CAP_*`).
+    pub cap: Color32,
     pub size: KnobSize,
     pub bipolar: bool,
     pub unity_norm: Option<f32>,
@@ -137,9 +139,9 @@ pub fn silkscreen_text(
     painter.text(pos, align, text, font, color);
 }
 
-/// Matte charcoal faceplate with fine grain, baked once on the first frame.
+/// Matte blue-grey faceplate with fine grain, baked once on the first frame.
 pub fn bake_chassis_texture(ctx: &egui::Context) -> TextureHandle {
-    let (w, h) = (368usize, 572usize);
+    let (w, h) = (368usize, 608usize);
     let r = 8.0_f32;
     let mut rgba = vec![0u8; w * h * 4];
     let mut seed = 0x0B5E_55ED_u32;
@@ -155,11 +157,11 @@ pub fn bake_chassis_texture(ctx: &egui::Context) -> TextureHandle {
                 continue;
             }
             let grain = (rand01(&mut seed) - 0.5) * 7.0;
-            let v = 44.0 + sheen + grain;
+            let v = sheen + grain;
             let idx = (y * w + x) * 4;
-            rgba[idx] = v.clamp(0.0, 255.0) as u8;
-            rgba[idx + 1] = (v + 1.0).clamp(0.0, 255.0) as u8;
-            rgba[idx + 2] = (v + 3.0).clamp(0.0, 255.0) as u8;
+            for (c, base) in [theme::PANEL_BG.r(), theme::PANEL_BG.g(), theme::PANEL_BG.b()].into_iter().enumerate() {
+                rgba[idx + c] = (base as f32 + v).clamp(0.0, 255.0) as u8;
+            }
             rgba[idx + 3] = (alpha * 255.0).round() as u8;
         }
     }
@@ -219,7 +221,7 @@ pub fn draw_bottom_plate(painter: &Painter, rect: Rect, tag: &str) {
     painter.rect_filled(
         rect,
         egui::CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 },
-        Color32::from_rgb(38, 39, 43),
+        Color32::from_rgb(26, 29, 34),
     );
     painter.line_segment(
         [rect.left_top(), rect.right_top()],
@@ -250,18 +252,20 @@ pub fn draw_bottom_plate(painter: &Painter, rect: Rect, tag: &str) {
     );
 }
 
-/// Thin engraved rule between sections: dark groove over a light lip.
-pub fn engraved_divider(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 2.0), Sense::hover());
+/// Section legend with an engraved rule running to the right edge, as between console sections.
+pub fn section_rule(ui: &mut Ui, label: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
+        let y = rect.center().y;
+        let font = theme::font_silk_bold(theme::FS_CAPTION);
+        let text_w = p.layout_no_wrap(label.to_owned(), font.clone(), theme::TEXT).size().x;
+        silkscreen_text(p, pos2(rect.left() + 2.0, y), Align2::LEFT_CENTER, label, font, theme::TEXT);
+        let x0 = rect.left() + text_w + 10.0;
+        p.line_segment([pos2(x0, y), pos2(rect.right(), y)], Stroke::new(1.0_f32, Color32::from_black_alpha(150)));
         p.line_segment(
-            [pos2(rect.left(), rect.top()), pos2(rect.right(), rect.top())],
-            Stroke::new(1.0_f32, Color32::from_black_alpha(130)),
-        );
-        p.line_segment(
-            [pos2(rect.left(), rect.top() + 1.0), pos2(rect.right(), rect.top() + 1.0)],
-            Stroke::new(1.0_f32, Color32::from_white_alpha(20)),
+            [pos2(x0, y + 1.0), pos2(rect.right(), y + 1.0)],
+            Stroke::new(1.0_f32, Color32::from_white_alpha(40)),
         );
     }
 }
@@ -290,72 +294,17 @@ fn well_lips(painter: &Painter, rect: Rect, radius: f32, top_alpha: u8, bottom_a
     );
 }
 
-/// Jewel lamp: a glow when lit, a dark bulb when not.
-/// Glide slider default (per-mille). The slider maps 0..1000 to 0..GLIDE_MAX_SCALE times the base
-/// animation times, so the default is 2x slower than the original hand-tuned values.
-pub const GLIDE_DEFAULT: u32 = 500;
-const GLIDE_MAX_SCALE: f32 = 4.0;
+/// Animation times are the hand-tuned base times stretched by this much.
+const GLIDE_SCALE: f32 = 2.0;
 
-fn glide_id() -> egui::Id {
-    egui::Id::new("glide-scale")
-}
-
-/// Publishes the slider value to this editor's context; every animation reads it back.
-pub fn set_glide(ctx: &egui::Context, permille: u32) {
-    let scale = permille.min(1000) as f32 / 1000.0 * GLIDE_MAX_SCALE;
-    ctx.data_mut(|d| d.insert_temp(glide_id(), scale));
-}
-
-/// Animation time for `secs` of base time under the current glide. Never zero: egui divides by it.
-fn glide(ui: &Ui, secs: f32) -> f32 {
-    let scale = ui.ctx().data(|d| d.get_temp::<f32>(glide_id())).unwrap_or(2.0);
-    (secs * scale).max(0.001)
+/// Animation time for `secs` of base time. Never zero: egui divides by it.
+fn glide(_ui: &Ui, secs: f32) -> f32 {
+    (secs * GLIDE_SCALE).max(0.001)
 }
 
 /// Eases a 0..1 flag so LEDs, caps and labels fade instead of popping.
 fn fade(ui: &Ui, id: egui::Id, on: bool, secs: f32) -> f32 {
     ui.ctx().animate_bool_with_time(id, on, glide(ui, secs))
-}
-
-/// Draggable smoothing control: left is instant, right is slowest. Double-click resets.
-pub fn glide_slider(ui: &mut Ui, glide_val: &std::sync::atomic::AtomicU32) {
-    use std::sync::atomic::Ordering::Relaxed;
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), theme::HIT), Sense::click_and_drag());
-    let track = Rect::from_min_max(
-        pos2(rect.left() + 12.0 + 54.0, rect.center().y - 4.0),
-        pos2(rect.right() - 12.0 - 44.0, rect.center().y + 4.0),
-    );
-    if resp.double_clicked() {
-        glide_val.store(GLIDE_DEFAULT, Relaxed);
-    } else if resp.dragged() || resp.clicked() {
-        if let Some(pt) = resp.interact_pointer_pos() {
-            let v = ((pt.x - track.left()) / track.width()).clamp(0.0, 1.0);
-            glide_val.store((v * 1000.0).round() as u32, Relaxed);
-        }
-    }
-    let v = glide_val.load(Relaxed).min(1000) as f32 / 1000.0;
-    if ui.is_rect_visible(rect) {
-        let p = ui.painter();
-        let y = rect.center().y;
-        let font = theme::font_silk(theme::FS_CAPTION + 0.5);
-        silkscreen_text(p, pos2(rect.left() + 12.0, y), Align2::LEFT_CENTER, "GLIDE", font, theme::TEXT_DIM);
-        p.rect_filled(track, 3.0, theme::TRACK_BG);
-        let mut fill = track;
-        fill.set_right(track.left() + track.width() * v);
-        p.rect_filled(fill, 3.0, theme::ACCENT.gamma_multiply(0.55));
-        p.rect_stroke(track, 3.0, Stroke::new(0.8_f32, theme::CONTROL_BORDER), StrokeKind::Middle);
-        let thumb = Rect::from_center_size(pos2(track.left() + track.width() * v, y), vec2(10.0, 18.0));
-        draw_bevel_cap(p, thumb, 0.0, if resp.dragged() || resp.hovered() { 1.0 } else { 0.0 });
-        let text = if v == 0.0 { String::from("OFF") } else { format!("{:.1}x", v * GLIDE_MAX_SCALE) };
-        p.text(
-            pos2(rect.right() - 12.0, y),
-            Align2::RIGHT_CENTER,
-            text,
-            FontId::monospace(theme::FS_CAPTION),
-            theme::TEXT,
-        );
-    }
-    resp.on_hover_text("How slowly the knobs, lamps and buttons glide. Drag; double-click resets.");
 }
 
 /// `lit` is 0..1 so a lamp can fade in and out.
@@ -487,7 +436,7 @@ pub fn segmented_mode(ui: &mut Ui, setter: &ParamSetter, param: &EnumParam<Mode>
                         let act = fade(ui, resp.id.with("act"), active, 0.14);
                         let hover = fade(ui, resp.id.with("hover"), resp.hovered() && !active, 0.1);
                         let p = ui.painter();
-                        let key = Color32::from_rgb(226, 226, 222);
+                        let key = Color32::from_rgb(238, 230, 208);
                         let ink = Color32::from_rgb(16, 17, 19);
                         if hover > 0.01 {
                             p.rect_filled(rect, 4.0, Color32::from_white_alpha((12.0 * hover) as u8));
@@ -534,7 +483,7 @@ pub fn pill_toggle(
     resp
 }
 
-/// Channel count as a lamp matrix: 48 lamps in 8 by 6, lit up to the count. Click or drag to set.
+/// Channel count as a lit numeric display in a dark window. Drag to set, double-click to type.
 pub fn led_channel_panel(
     ui: &mut Ui,
     setter: &ParamSetter,
@@ -543,22 +492,16 @@ pub fn led_channel_panel(
     shown: i32,
     cell_w: f32,
 ) {
-    const COLS: i32 = 8;
-    const ROWS: i32 = 6;
-    const LAMPS: i32 = COLS * ROWS;
-    const PITCH_Y: f32 = 9.5;
+    const MAX: i32 = 48;
     let (cell, _) = ui.allocate_exact_size(vec2(cell_w, 92.0), Sense::hover());
-    let pitch_x = (cell_w / COLS as f32).floor();
-    let grid = Rect::from_min_size(
-        pos2(cell.center().x - pitch_x * COLS as f32 * 0.5, cell.top() + 22.0),
-        vec2(pitch_x * COLS as f32, PITCH_Y * ROWS as f32),
-    );
+    let well = Rect::from_min_max(pos2(cell.left() + 2.0, cell.top() + 24.0), pos2(cell.right() - 2.0, cell.bottom()));
     let hit_id = ui.make_persistent_id(opts.label).with(cell.left().to_bits());
-    let resp = ui.interact(
-        grid.expand(2.0),
-        hit_id,
-        if opts.enabled { Sense::click_and_drag() } else { Sense::hover() },
-    );
+    let resp = ui.interact(well, hit_id, if opts.enabled { Sense::click_and_drag() } else { Sense::hover() });
+    let resp = if opts.enabled {
+        resp.on_hover_text("Tracks feeding this bus. Drag up or down, double-click to type.")
+    } else {
+        resp.on_hover_text("Counting the live Channel instances (AUTO CH). Turn AUTO CH off to set by hand.")
+    };
     let edit_id = hit_id.with(0xED17);
     let editing = ui.data(|d| d.get_temp::<EditState>(edit_id)).is_some();
     if resp.double_clicked() && !editing {
@@ -570,40 +513,32 @@ pub fn led_channel_panel(
         setter.set_parameter(param, param.preview_plain(param.default_normalized_value()));
         setter.end_set_parameter(param);
     } else {
-        if resp.drag_started() || resp.clicked() {
+        let mut st = ui.data(|d| d.get_temp::<DragState>(hit_id)).unwrap_or_default();
+        if resp.drag_started() {
+            st = DragState { active: true, start_norm: param.value() as f32, accum: 0.0 };
             setter.begin_set_parameter(param);
         }
-        if resp.dragged() || resp.clicked() {
-            if let Some(p) = resp.interact_pointer_pos() {
-                let col = ((p.x - grid.left()) / pitch_x).floor().clamp(0.0, (COLS - 1) as f32) as i32;
-                let row = ((p.y - grid.top()) / PITCH_Y).floor().clamp(0.0, (ROWS - 1) as f32) as i32;
-                setter.set_parameter(param, (row * COLS + col + 1).clamp(1, LAMPS));
-            }
+        if resp.dragged() && st.active {
+            let delta = resp.drag_delta();
+            // One channel per 5 px of travel.
+            st.accum += (delta.x - delta.y) / 5.0;
+            setter.set_parameter(param, ((st.start_norm + st.accum).round() as i32).clamp(1, MAX));
         }
-        if resp.drag_stopped() || resp.clicked() {
+        if resp.drag_stopped() && st.active {
+            st.active = false;
             setter.end_set_parameter(param);
         }
+        ui.data_mut(|d| d.insert_temp(hit_id, st));
     }
     if ui.is_rect_visible(cell) {
         let p = ui.painter();
         let font = theme::font_silk(theme::FS_CAPTION + 0.5);
-        silkscreen_text(p, pos2(cell.left() + 2.0, cell.top() + 4.0), Align2::LEFT_TOP, opts.label, font, theme::TEXT_DIM);
+        silkscreen_text(p, pos2(cell.left() + 2.0, cell.top() + 7.0), Align2::LEFT_CENTER, opts.label, font, theme::TEXT);
         if let Some((text, color)) = opts.badge {
-            let font = theme::font_silk(theme::FS_CAPTION);
-            silkscreen_text(p, pos2(cell.right() - 2.0, cell.top() + 4.0), Align2::RIGHT_TOP, text, font, color);
+            let font = theme::font_silk_bold(theme::FS_CAPTION);
+            silkscreen_text(p, pos2(cell.right() - 2.0, cell.top() + 7.0), Align2::RIGHT_CENTER, text, font, color);
         }
-        for row in 0..ROWS {
-            for col in 0..COLS {
-                let center = pos2(grid.left() + (col as f32 + 0.5) * pitch_x, grid.top() + (row as f32 + 0.5) * PITCH_Y);
-                let idx = row * COLS + col;
-                let lit = fade(ui, hit_id.with(idx), idx < shown, 0.1);
-                draw_jewel_led(p, center, 2.6, lit, opts.accent);
-            }
-        }
-        let readout = Rect::from_center_size(
-            pos2(cell.center().x, cell.top() + 84.0),
-            vec2(cell_w - 8.0, 16.0),
-        );
+        draw_milled_well(p, well, 3.0);
         if let Some(mut st) = ui.data(|d| d.get_temp::<EditState>(edit_id)) {
             let te = egui::TextEdit::singleline(&mut st.text)
                 .id(edit_id)
@@ -611,7 +546,7 @@ pub fn led_channel_panel(
                 .horizontal_align(Align::Center)
                 .desired_width(cell_w - 14.0)
                 .text_color(theme::TEXT);
-            let te_resp = ui.put(readout, te);
+            let te_resp = ui.put(Rect::from_center_size(well.center(), vec2(cell_w - 10.0, 20.0)), te);
             if st.fresh {
                 te_resp.request_focus();
                 st.fresh = false;
@@ -621,7 +556,7 @@ pub fn led_channel_panel(
             } else if te_resp.lost_focus() {
                 if let Ok(n) = st.text.trim().parse::<i32>() {
                     setter.begin_set_parameter(param);
-                    setter.set_parameter(param, n.clamp(1, LAMPS));
+                    setter.set_parameter(param, n.clamp(1, MAX));
                     setter.end_set_parameter(param);
                 }
                 ui.data_mut(|d| d.remove_temp::<EditState>(edit_id));
@@ -629,8 +564,16 @@ pub fn led_channel_panel(
                 ui.data_mut(|d| d.insert_temp(edit_id, st));
             }
         } else {
-            let font = theme::font_silk_bold(theme::FS_CAPTION);
-            silkscreen_text(p, pos2(cell.center().x, cell.top() + 84.0), Align2::CENTER_CENTER, &format!("{shown} ch"), font, theme::TEXT);
+            let c = well.center() + vec2(0.0, -5.0);
+            fill_radial_bloom(p, c, 26.0, opts.accent.gamma_multiply(0.16), Color32::TRANSPARENT);
+            p.text(c, Align2::CENTER_CENTER, shown.to_string(), FontId::monospace(30.0), opts.accent);
+            p.text(
+                pos2(well.center().x, well.bottom() - 10.0),
+                Align2::CENTER_CENTER,
+                "TRACKS",
+                theme::font_silk(theme::FS_CAPTION),
+                theme::TEXT_MUTED,
+            );
         }
     }
     focus_ring(ui, &resp);
@@ -751,14 +694,14 @@ pub fn rotary_knob<P: Param<Plain = f32>>(
 
     let hero = opts.size == KnobSize::Hero;
     let (total_h, dial_d, ring_in, ring_out, cap_r) = if hero {
-        (134.0_f32, 88.0_f32, 30.0_f32, 37.0_f32, 24.0_f32)
+        (156.0_f32, 108.0_f32, 33.0_f32, 39.0_f32, 27.0_f32)
     } else {
         (92.0_f32, 52.0_f32, 17.0_f32, 23.0_f32, 13.5_f32)
     };
     let (label_fs, val_fs, pill_w, pill_h) = if hero {
-        (theme::FS_LABEL + 1.0, theme::FS_VALUE - 3.0, 108.0_f32, 24.0_f32)
+        (theme::FS_LABEL + 1.0, theme::FS_VALUE - 1.0, 108.0_f32, 26.0_f32)
     } else {
-        (theme::FS_CAPTION + 0.5, theme::FS_CAPTION - 1.0, 72.0_f32, 19.0_f32)
+        (theme::FS_CAPTION + 0.5, theme::FS_CAPTION, 72.0_f32, 22.0_f32)
     };
 
     let (cell, _) = ui.allocate_exact_size(vec2(cell_w, total_h), Sense::hover());
@@ -838,6 +781,24 @@ pub fn rotary_knob<P: Param<Plain = f32>>(
                 Stroke::new(if hero { 2.0_f32 } else { 1.6_f32 }, col),
             );
         }
+        if hero {
+            // Printed scale legends: the real range for a level control, 0 to 10 for an amount.
+            let ends = |n: f32| format!("{:+.0}", param.preview_plain(n));
+            let marks: Vec<(f32, String)> = match opts.unity_norm {
+                Some(u) => vec![(0.0, ends(0.0)), (u, String::from("0")), (1.0, ends(1.0))],
+                None => (0..=5).map(|i| (i as f32 / 5.0, (i * 2).to_string())).collect(),
+            };
+            for (t, text) in marks {
+                silkscreen_text(
+                    p,
+                    center + dial_dir(t) * (ring_out + 10.0),
+                    Align2::CENTER_CENTER,
+                    &text,
+                    theme::font_silk(theme::FS_CAPTION),
+                    label_color,
+                );
+            }
+        }
         if let Some(u) = opts.unity_norm {
             let d = dial_dir(u);
             p.line_segment(
@@ -861,6 +822,10 @@ pub fn rotary_knob<P: Param<Plain = f32>>(
             })
             .collect();
         fill_fan(p, dome, lerp_color(theme::KNOB_CAP, Color32::from_rgb(84, 88, 96), 0.60), &ring);
+        // Function-coded cap top, inset inside the knurled skirt.
+        if opts.enabled {
+            p.circle_filled(center, cap_r - 5.6, opts.cap.gamma_multiply(0.5));
+        }
         // Machined rim: dark outline, thin inner catch-light, shadow under the bottom edge.
         p.circle_stroke(center, cap_r, Stroke::new(1.2_f32, Color32::from_black_alpha(215)));
         p.circle_stroke(center, cap_r - 1.0, Stroke::new(0.8_f32, Color32::from_white_alpha(22)));
@@ -1005,9 +970,9 @@ pub fn headroom_readout(peak_ratio: f32, clip_lit: bool) -> (f32, String) {
     (fill, format!("{db:+.1} dB"))
 }
 
-/// Dark-glass VU meter with a backlit centre, printed scale and a needle, as on the bx_console meters.
+/// Backlit cream VU face with a black printed scale, red from 0 VU, and a black needle.
 pub fn analog_vu_meter(ui: &mut Ui, rms: f32, peak_ratio: f32, clip_lit: bool, bus_mode: bool) {
-    let (bezel, _) = ui.allocate_exact_size(vec2(ui.available_width(), 112.0), Sense::hover());
+    let (bezel, _) = ui.allocate_exact_size(vec2(ui.available_width(), 126.0), Sense::hover());
     if !ui.is_rect_visible(bezel) {
         return;
     }
@@ -1038,7 +1003,8 @@ pub fn analog_vu_meter(ui: &mut Ui, rms: f32, peak_ratio: f32, clip_lit: bool, b
     fill_fan(p, lamp, theme::VU_LAMP, &ring);
     p.rect_stroke(win, 3.0, Stroke::new(1.0_f32, theme::VU_FACE_EDGE), StrokeKind::Inside);
 
-    let pivot = pos2(win.center().x, win.bottom() + 48.0);
+    // The pivot sits below the face, hidden behind the cover strip, as on a real VU movement.
+    let pivot = pos2(win.center().x, win.bottom() + 40.0);
     let arc_r = 102.0_f32;
     let sweep_ang = |t: f32| (-48.0_f32 + 96.0 * t).to_radians();
     let arc_pt = |t: f32, r: f32| {
@@ -1063,14 +1029,14 @@ pub fn analog_vu_meter(ui: &mut Ui, rms: f32, peak_ratio: f32, clip_lit: bool, b
     ] {
         let col = if red { theme::VU_RED } else { theme::VU_INK };
         p.line_segment([arc_pt(t, arc_r - 2.0), arc_pt(t, arc_r + 5.5)], Stroke::new(1.3_f32, col));
-        p.text(arc_pt(t, arc_r + 13.0), Align2::CENTER_CENTER, label, theme::font_silk_bold(10.0), col);
+        p.text(arc_pt(t, arc_r + 13.0), Align2::CENTER_CENTER, label, theme::font_silk_bold(theme::FS_CAPTION), col);
     }
     p.text(
-        pos2(win.center().x, win.bottom() - 16.0),
-        Align2::CENTER_CENTER,
+        pos2(win.right() - 12.0, win.bottom() - 22.0),
+        Align2::RIGHT_CENTER,
         "VU",
         theme::font_silk_bold(theme::FS_LABEL + 1.5),
-        theme::VU_INK.gamma_multiply(0.7),
+        theme::VU_INK,
     );
 
     // Needle with a small offset shadow, clipped to the window.
@@ -1082,9 +1048,13 @@ pub fn analog_vu_meter(ui: &mut Ui, rms: f32, peak_ratio: f32, clip_lit: bool, b
         Stroke::new(2.0_f32, Color32::from_black_alpha(90)),
     );
     cp.line_segment([pivot, tip], Stroke::new(1.6_f32, theme::VU_INK));
-    let cap_c = pos2(win.center().x, win.bottom());
-    cp.circle_filled(cap_c, 8.0, Color32::from_rgb(58, 60, 66));
-    cp.circle_filled(cap_c + vec2(-1.5, -2.0), 2.5, Color32::from_white_alpha(40));
+    // Black cover strip over the movement, so the needle rises out of it instead of a floating hub.
+    let cover = Rect::from_min_max(pos2(win.left(), win.bottom() - 11.0), win.right_bottom());
+    cp.rect_filled(cover, egui::CornerRadius { nw: 0, ne: 0, sw: 3, se: 3 }, Color32::from_rgb(20, 20, 22));
+    cp.line_segment(
+        [cover.left_top(), cover.right_top()],
+        Stroke::new(1.0_f32, Color32::from_white_alpha(30)),
+    );
 
     let bar_y = (win.bottom() + bezel.bottom()) * 0.5;
     silkscreen_text(
