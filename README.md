@@ -4,14 +4,14 @@ A summing console you insert and forget. The interaction grows with the number o
 the channel encoder and the bus decoder are an exact mathematical pair — one track cancels to the
 last bit, thirty-two do not.
 
-VST3 and standalone, 0 samples latency, ~1.5 % of one core for a 32-channel bus.
+VST3, standalone and a Max for Live device, 0 samples latency, ~1.8 % of one core for a 32-channel bus.
 
 See [MANUAL.md](MANUAL.md) for how to use it, what the controls do, and the measured limits.
 
 ## Build
 
 ```sh
-cargo test                      # 55 tests: null, IMD growth, hysteresis, loading, block-size
+cargo test                      # 65 tests: null, IMD growth, hysteresis, loading, block-size
                                 #   and sample-rate invariance, golden render
 cargo run --release --bin console_sum            # standalone, no DAW needed
 cargo run --release -p xtask -- bundle console_sum --release
@@ -35,13 +35,15 @@ Requires a stable Rust toolchain. `nih_plug` is pinned to a git revision.
 
 | File | Contents |
 |---|---|
-| `src/dsp.rs` | The cubic encode/decode pair, transformer path, crosstalk, loading, tolerance EQ |
+| `src/dsp.rs` | The cubic encode/decode pair, transformer path, crosstalk, loading, tolerance EQ, console model profiles |
 | `src/hysteresis.rs` | Jiles-Atherton core, field-domain integration |
 | `src/lib.rs` | Parameters, audio IO, process |
 | `src/link.rs` | Process-wide Summing / channel-count link between instances |
 | `src/editor/` | egui front panel (`mod.rs`, `theme.rs`, `widgets.rs`) |
+| `max/ConsoleSum.amxd` | Max for Live device hosting the VST3 in `vst~`; written by `tools/make_amxd.py` |
 | `MANUAL.md` | Product manual |
 | `tools/measure.py` | Offline measurement vs bx_console (pedalboard) and Waves NLS (`tools/auhost.swift`); `tools/render_abx.py` blind A/B set |
+| `tools/render_models.py` | Blind listening set: plain sum and every console model |
 | `docs/validation/` | Measurement evidence |
 
 ## Status

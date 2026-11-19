@@ -236,7 +236,7 @@ impl Default for ConsoleSum {
 
 impl Plugin for ConsoleSum {
     const NAME: &'static str = "Console Sum";
-    const VENDOR: &'static str = "sungha";
+    const VENDOR: &'static str = "EON Audio";
     const URL: &'static str = "";
     const EMAIL: &'static str = "";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");

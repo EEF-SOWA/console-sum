@@ -1518,9 +1518,9 @@ mod tests {
     fn thirty_two_channels_stay_finite() {
         let mut c = snapped(Settings { summing: 1.0, drive: 0.0, channels: 32, seed: 3 });
         let mut l = vec![0.0f32; 4096];
-        for i in 0..l.len() {
+        for (i, x) in l.iter_mut().enumerate() {
             let t = i as f32 / SR;
-            l[i] = 32.0 * (TAU * 220.0 * t).sin(); // 32 full-scale tracks, perfectly aligned
+            *x = 32.0 * (TAU * 220.0 * t).sin(); // 32 full-scale tracks, perfectly aligned
         }
         c.process(Mode::Bus, &mut l, &mut []);
         // The decode stops at L/S, its monotonic boundary. De-emphasis then gives back at most the
@@ -2083,7 +2083,7 @@ mod tests {
         // Per-stage cost, one stereo frame per iteration, matching the bus loop.
         use std::hint::black_box;
         const FRAMES: usize = 480_000; // 10 s of audio
-        let mut t = |label: &str, f: &mut dyn FnMut(usize)| {
+        let t = |label: &str, f: &mut dyn FnMut(usize)| {
             let t0 = std::time::Instant::now();
             f(FRAMES);
             let secs = t0.elapsed().as_secs_f64();
