@@ -128,8 +128,6 @@ pub fn create(
                             ui.add_space(8.0);
                             draw_bus_utilities(ui, setter, &params);
                         } else {
-                            draw_channel_actions(ui, setter, &params);
-                            ui.add_space(8.0);
                             draw_channel_guide(ui);
                         }
                         // The switch bay sits on the bottom edge of the panel in both modes.
@@ -162,12 +160,6 @@ fn draw_header(
         ui.add_space(12.0);
         if bus {
             draw_model_selector(ui, setter, params);
-        } else {
-            ui.label(
-                egui::RichText::new("LINKED")
-                    .font(theme::font_silk(theme::FS_LABEL))
-                    .color(theme::TEXT_DIM),
-            );
         }
         if params.clean.value() {
             ui.label(
@@ -199,11 +191,13 @@ fn draw_model_selector(ui: &mut egui::Ui, setter: &nih_plug::prelude::ParamSette
     let n = Model::variants().len() as i32;
     let step = |d: i32| params.model.preview_plain(((cur + d).rem_euclid(n)) as f32 / (n - 1) as f32);
     ui.spacing_mut().item_spacing.x = 2.0;
+    ui.label(egui::RichText::new("MODEL").font(theme::font_silk(theme::FS_LABEL)).color(theme::TEXT_DIM));
+    ui.add_space(4.0);
     if widgets::chip(ui, "<", false, theme::ACCENT, 28.0).on_hover_text("Previous console model").clicked() {
         widgets::set(setter, &params.model, step(-1));
     }
     let name = Model::variants()[cur as usize].to_uppercase();
-    if widgets::chip(ui, &name, true, theme::ACCENT, 92.0)
+    if widgets::chip(ui, &name, true, theme::ACCENT, 80.0)
         .on_hover_text("Console model of this bus: harmonics, transformer, noise, crosstalk and bandwidth")
         .clicked()
     {
@@ -295,29 +289,6 @@ fn draw_hero_knobs(
     });
 }
 
-fn draw_channel_actions(
-    ui: &mut egui::Ui,
-    setter: &nih_plug::prelude::ParamSetter,
-    params: &ConsoleSumParams,
-) {
-    ui.horizontal(|ui| {
-        let unity = params.fader.value().abs() < 0.05;
-        if widgets::chip(ui, "0 dB", unity, theme::ACCENT, 56.0)
-            .on_hover_text("Reset channel fader to unity (0.0 dB)")
-            .clicked()
-        {
-            widgets::set(setter, &params.fader, 0.0);
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(
-                egui::RichText::new("LEAVE DAW FADER AT UNITY")
-                    .font(theme::font_silk(theme::FS_CAPTION))
-                    .color(theme::TEXT_MUTED),
-            );
-        });
-    });
-}
-
 /// Subpanel card with the well bevel drawn around its laid-out rect.
 fn subpanel(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
     let r = theme::subpanel_frame().show(ui, |ui| {
@@ -330,7 +301,7 @@ fn subpanel(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
 fn draw_channel_guide(ui: &mut egui::Ui) {
     widgets::section_rule(ui, "GAIN STAGING");
     ui.add_space(6.0);
-    for line in ["INSERT PRE-FADER · MIX WITH THE FADER ABOVE", "PEAKS NEAR 0 VU (-18 dBFS) · MATCH SUMMING TO THE BUS"] {
+    for line in ["INSERT PRE-FADER · KEEP THE DAW FADER AT UNITY", "MIX WITH THE FADER · PEAKS NEAR 0 VU (-18 dBFS)"] {
         ui.horizontal(|ui| {
             ui.add_space(2.0);
             ui.label(egui::RichText::new(line).font(theme::font_silk(theme::FS_LABEL)).color(theme::TEXT_MUTED));
@@ -373,7 +344,7 @@ fn draw_bus_utilities(
     let ch_badge = if auto_active {
         Some(("AUTO", theme::LED_GREEN))
     } else if params.auto_ch.value() {
-        Some(("MAN", theme::TEXT_MUTED))
+        Some(("IDLE", theme::TEXT_MUTED))
     } else {
         None
     };

@@ -498,7 +498,7 @@ pub fn led_channel_panel(
     let hit_id = ui.make_persistent_id(opts.label).with(cell.left().to_bits());
     let resp = ui.interact(well, hit_id, if opts.enabled { Sense::click_and_drag() } else { Sense::hover() });
     let resp = if opts.enabled {
-        resp.on_hover_text("Tracks feeding this bus. Drag up or down, double-click to type.")
+        resp.on_hover_text("Tracks feeding this bus. Drag up or down, double-click to type. IDLE: AUTO CH found no Channel instance yet, so this count is used.")
     } else {
         resp.on_hover_text("Counting the live Channel instances (AUTO CH). Turn AUTO CH off to set by hand.")
     };
@@ -713,7 +713,7 @@ pub fn rotary_knob<P: Param<Plain = f32>>(
         if opts.enabled { Sense::click_and_drag() } else { Sense::hover() },
     );
     let resp = if opts.enabled {
-        resp.on_hover_text("Drag vertically, arrow keys (Shift = fine). Double-click or Home resets.")
+        resp.on_hover_text("Drag vertically, arrow keys (Shift = fine). Double-click to type; Cmd-click or Home resets.")
     } else {
         resp
     };
