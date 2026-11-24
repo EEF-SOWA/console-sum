@@ -80,6 +80,11 @@ pub struct ModelProfile {
     pub ct_db: f32,
     /// Core asymmetry, times the Neutral value: it decides the even/odd lean when pushed.
     pub asym: f32,
+    /// Drive response, times the Neutral dB span around the default Drive: above 1 the console
+    /// stays clean longer and then breaks up harder.
+    pub span: f32,
+    /// Crosstalk high-pass corner, times the Neutral 3 kHz: low lets the bass bleed too.
+    pub ct_hz: f32,
     /// Smallest per-unit share of the bias and the asymmetry, 0..1. Above 0 a model keeps its lean
     /// on every unit (seed); 0 leaves it fully random, as in Neutral.
     pub floor: f32,
@@ -94,17 +99,17 @@ fn spread(r: f32, floor: f32) -> f32 {
 /// Neutral, Neve, SSL, API, Harrison, Dangerous. Neutral is the original console, bit for bit.
 /// The even/odd lean (bias) is a design choice: no source gives the harmonic order of these desks.
 pub const PROFILES: [ModelProfile; 6] = [
-    ModelProfile { core: 1.0, warm: 1.0, bias: 1.0, tone: 1.0, bw: 1.0, lf_hz: 5.0, noise_db: 0.0, ct_db: 0.0, asym: 1.0, floor: 0.0 },
+    ModelProfile { core: 1.0, warm: 1.0, bias: 1.0, tone: 1.0, bw: 1.0, lf_hz: 5.0, noise_db: 0.0, ct_db: 0.0, asym: 1.0, span: 1.0, ct_hz: 1.0, floor: 0.0 },
     // Neve: transformers in and out, LF saturation first, even-led, rising top, -0.5 dB at 20 kHz.
-    ModelProfile { core: 0.06, warm: 0.45, bias: 1.2, tone: 0.5, bw: 0.5, lf_hz: 5.0, noise_db: 3.0, ct_db: 0.0, asym: 1.2, floor: 0.6 },
+    ModelProfile { core: 0.06, warm: 0.45, bias: 1.2, tone: 0.5, bw: 0.5, lf_hz: 5.0, noise_db: 3.0, ct_db: 0.0, asym: 1.2, span: 0.8, ct_hz: 1.0, floor: 0.6 },
     // SSL: transformerless, very clean at level, odd-led, quiet, slightly band-limited.
-    ModelProfile { core: 0.08, warm: 0.1, bias: 0.05, tone: 0.0, bw: 0.6, lf_hz: 12.0, noise_db: 1.0, ct_db: -20.0, asym: 0.1, floor: 0.0 },
+    ModelProfile { core: 0.08, warm: 0.1, bias: 0.05, tone: 0.0, bw: 0.6, lf_hz: 12.0, noise_db: 1.0, ct_db: -20.0, asym: 0.1, span: 1.5, ct_hz: 1.0, floor: 0.0 },
     // API: 2520 into an output transformer, lighter core than Neve, odd-led punch, steeper bass corner.
-    ModelProfile { core: 0.5, warm: 0.25, bias: 0.1, tone: 0.0, bw: 1.0, lf_hz: 18.0, noise_db: -4.0, ct_db: 6.0, asym: 0.1, floor: 0.0 },
+    ModelProfile { core: 0.5, warm: 0.25, bias: 0.1, tone: 0.0, bw: 1.0, lf_hz: 18.0, noise_db: -4.0, ct_db: 6.0, asym: 0.1, span: 1.0, ct_hz: 0.1, floor: 0.0 },
     // Harrison: switchable Jensen on the bus, mild and even-led.
-    ModelProfile { core: 0.1, warm: 0.1, bias: 2.5, tone: 0.3, bw: 1.0, lf_hz: 8.0, noise_db: 0.0, ct_db: -10.0, asym: 2.5, floor: 0.6 },
+    ModelProfile { core: 0.1, warm: 0.1, bias: 2.5, tone: 0.3, bw: 1.0, lf_hz: 8.0, noise_db: 0.0, ct_db: -10.0, asym: 2.5, span: 1.0, ct_hz: 1.0, floor: 0.6 },
     // Dangerous: transformerless, flat to 50 kHz, very low crosstalk.
-    ModelProfile { core: 0.06, warm: 0.06, bias: 3.0, tone: 0.0, bw: 3.0, lf_hz: 2.0, noise_db: 0.0, ct_db: -34.0, asym: 2.5, floor: 0.6 },
+    ModelProfile { core: 0.06, warm: 0.06, bias: 3.0, tone: 0.0, bw: 3.0, lf_hz: 2.0, noise_db: 0.0, ct_db: -34.0, asym: 2.5, span: 1.0, ct_hz: 1.0, floor: 0.6 },
 ];
 
 /// Asymmetric soft clip with unity small-signal gain. The bias gives even harmonics, and k sets
@@ -554,6 +559,8 @@ struct Transformer {
     dc: DcBlock,
     up: Halfband2x,
     dn: Halfband2x,
+    /// Downsampler for the untouched 2x signal: its phase is what the oversampler alone adds.
+    dn_ref: Halfband2x,
     os2x: bool,
     on: bool,
     /// Leaky-integrator coefficient; a per-unit corner so no two instances sound the same.
@@ -595,6 +602,7 @@ impl Default for Transformer {
             dc: DcBlock::default(),
             up: Halfband2x::default(),
             dn: Halfband2x::default(),
+            dn_ref: Halfband2x::default(),
             os2x: false,
             on: false,
             alpha: 0.0,
@@ -670,6 +678,7 @@ impl Transformer {
             self.dc = DcBlock { r: self.dc.r, ..DcBlock::default() };
             self.up = Halfband2x::default();
             self.dn = Halfband2x::default();
+            self.dn_ref = Halfband2x::default();
             self.hyst.reset();
             self.lo.z = 0.0;
             self.band.z = 0.0;
@@ -688,7 +697,9 @@ impl Transformer {
             let (u0, u1) = self.up.upsample(x);
             let y0 = self.process_core(u0, load);
             let y1 = self.process_core(u1, load);
-            self.dn.downsample(y0, y1)
+            // Only what the core changed goes through the halfband filters. The dry signal stays
+            // in phase with the input, so the bus adds no delay (it was about 2.5 samples).
+            x + self.dn.downsample(y0, y1) - self.dn_ref.downsample(u0, u1)
         } else {
             self.process_core(x, load)
         };
@@ -880,7 +891,7 @@ impl Console {
             t.g_tgt = FLUX_SCALE
                 * p.core
                 * (1.0 - t.alpha)
-                * 10f32.powf((drive - 0.3) * DRIVE_DB_PER_UNIT / 20.0)
+                * 10f32.powf((drive - 0.3) * DRIVE_DB_PER_UNIT * p.span / 20.0)
                 * (1.0 + 0.35 * n.sqrt())
                 / 2.4;
             // Real cores are never perfectly symmetric; sign and size differ per unit. At the
@@ -897,7 +908,7 @@ impl Console {
             t.pres2.a = OnePole::coef(SILK_HI_HZ, trans_sr);
             t.env_a = OnePole::coef(1.0 / (TAU * 0.08), trans_sr);
 
-            self.ct[side].lp.a = OnePole::matched(3000.0 * (0.85 + 0.3 * r3), self.sr);
+            self.ct[side].lp.a = OnePole::matched(3000.0 * p.ct_hz * (0.85 + 0.3 * r3), self.sr);
             self.ct[side].delay_samples = (0.00010 + 0.00010 * r1) * self.sr;
             self.noise_lp[side].a = OnePole::coef(1000.0 + 1000.0 * r2, self.sr);
         }
@@ -2632,6 +2643,68 @@ mod tests {
             bus.process_sc(Mode::Bus, &mut l, &mut r, clean);
             let err = l.iter().zip(&x).skip(2400).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
             assert!(err < 1e-5, "model {m}: Clean null {err}");
+        }
+    }
+
+    /// Phase in degrees of the channel + bus pair against its input, 6 channels, at one frequency.
+    fn pair_phase(drive: f32, clean: bool, f: f32) -> f64 {
+        let s = Settings { drive, channels: 6, ..Settings::default() };
+        let (mut ch, mut bus) = (snapped(s), snapped(s));
+        let x: Vec<f32> = (0..48_000).map(|i| 0.05 * (TAU * f * i as f32 / SR).sin()).collect();
+        let (mut l, mut r) = (x.clone(), x.clone());
+        let feed = BusFeed { clean, ..Default::default() };
+        ch.process_sc(Mode::Channel, &mut l, &mut r, feed);
+        bus.process_sc(Mode::Bus, &mut l, &mut r, feed);
+        // Quadrature correlation against the input over whole cycles.
+        let (mut re, mut im) = (0.0f64, 0.0f64);
+        for (i, y) in l.iter().enumerate().skip(9600) {
+            let w = (TAU * f * i as f32 / SR) as f64;
+            re += *y as f64 * w.sin();
+            im += *y as f64 * w.cos();
+        }
+        im.atan2(re).to_degrees()
+    }
+
+    /// The bus stays in phase with its input above the low end, so it can run in parallel with a
+    /// dry path. The oversampler used to turn the phase by 77 degrees at 4 kHz.
+    #[test]
+    fn bus_adds_no_delay() {
+        for f in [1000.0f32, 4000.0, 8000.0, 12_000.0, 16_000.0] {
+            let deg = pair_phase(0.3, false, f);
+            assert!(deg.abs() < 8.0, "{f} Hz: {deg:.1} degrees");
+        }
+    }
+
+    /// SSL stays cleaner than Neve at the default Drive but breaks up further when pushed, and the
+    /// API bus bleeds bass between the sides where Neutral does not.
+    #[test]
+    fn models_differ_in_drive_response_and_crosstalk() {
+        let rise = |m: usize| model_thd(m, 1.0, -2.0, 1000.0).0 - model_thd(m, 0.3, -2.0, 1000.0).0;
+        assert!(rise(2) > rise(1) + 6.0, "SSL rise {:.1} vs Neve {:.1}", rise(2), rise(1));
+        let leak = |m: usize| {
+            let mut c = Console::new(SR);
+            c.set_model(m);
+            c.set(Settings { summing: 0.0, drive: 0.5, ..Settings::default() });
+            c.snap();
+            let mut l = encoded_tone(9600, 150.0, 0.5, 0.05);
+            let mut r = vec![0.0f32; 9600];
+            c.process_sc(Mode::Bus, &mut l, &mut r, BusFeed::default());
+            goertzel(&r[2400..], 150.0, SR)
+        };
+        assert!(leak(3) > leak(0) * 4.0, "API bass bleed {} vs Neutral {}", leak(3), leak(0));
+    }
+
+    /// Run with `cargo test --release --lib -- --ignored phase_table --nocapture`.
+    #[test]
+    #[ignore]
+    fn phase_table() {
+        for f in [100.0f32, 1000.0, 4000.0, 8000.0, 12_000.0, 16_000.0] {
+            println!(
+                "{f:6} Hz  clean {:7.1}  drive0 {:7.1}  drive30 {:7.1} deg",
+                pair_phase(0.3, true, f),
+                pair_phase(0.0, false, f),
+                pair_phase(0.3, false, f)
+            );
         }
     }
 }

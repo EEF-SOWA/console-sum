@@ -85,9 +85,9 @@ pair is the same in every model, so the channels never need to know; only the bu
 | Model | THD, 1 kHz -2 dBFS, Drive 30 % | Pushed: 100 Hz -2 dBFS, Drive 100 % | What changes |
 |---|---|---|---|
 | Neutral | -51.5 dB | -17.8 dB, lean varies per unit | the original voicing |
-| Neve | -63.9 dB | -33.5 dB, even | transformer core, low end first, a little noisier |
-| SSL | -90.1 dB | -40.6 dB, odd | almost no core, quiet, slightly band-limited |
-| API | -74.1 dB | -25.2 dB, odd | core into a transformer, steeper bass corner |
+| Neve | -63.9 dB | -34.2 dB, even | transformer core, low end first, gentle Drive response, a little noisier |
+| SSL | -90.2 dB | -25.9 dB, odd | very clean until pushed, then breaks up hard; quiet, slightly band-limited |
+| API | -74.2 dB | -25.2 dB, odd | core into a transformer, steeper bass corner, bass bleeds between L and R |
 | Harrison | -78.6 dB | -33.7 dB, even | mild core, low crosstalk |
 | Dangerous | -84.4 dB | -38.2 dB, even | almost no core, flat to 50 kHz, lowest crosstalk |
 
@@ -188,6 +188,7 @@ plugin binary loaded.
 | Output identical at any host block size (1 / 64 / 4096) | yes |
 | 1 kHz gain across 44.1 / 48 / 96 kHz (Drive 70 %), and H3 within 1.5 dB | within 0.1 dB |
 | Latency | 0 samples |
+| Phase against the input, 1 to 16 kHz, Drive 30 % | within 4 degrees |
 | CPU, 32-channel bus instance | ~1.8 % of one core |
 | CPU, 1 channel instance | ~0.07 % of one core |
 | CPU, 100-track session (100 channels + 1 bus) | ~9 % of one core |
