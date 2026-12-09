@@ -51,12 +51,14 @@ const WARM_BAND_HZ: f32 = 1500.0;
 /// Air stage: the top octaves get the same shaper at WARM_AIR times the class-A drive. Its corner
 /// sits above the presence range, so only the top end makes the even harmonics.
 const WARM_AIR_HZ: f32 = 4000.0;
-const WARM_AIR: f32 = 2.5;
+/// Air and silk are set for the 4x core: 2.23 and 1.78 there give the harmonics that 2.5 and 2.0
+/// gave at 2x, within 0.4 dB from 1 to 9 kHz.
+const WARM_AIR: f32 = 2.23;
 /// Silk stage: the presence band gets the same bias shaper at a low drive. Its even harmonics
 /// sweeten voices and cymbals while the linear path stays untouched.
 const SILK_LO_HZ: f32 = 1600.0;
 const SILK_HI_HZ: f32 = 4200.0;
-const WARM_SILK: f32 = 2.0;
+const WARM_SILK: f32 = 1.78;
 
 /// What sets one console model apart, all on the bus side: the cubic pair and the pre-emphasis
 /// are shared, so a channel and a bus instance always agree whatever the model.
@@ -192,9 +194,57 @@ fn limit(a: f32) -> f32 {
     (1.0 / (3.0 * a)).sqrt()
 }
 
-fn encode(x: f32, a: f32) -> f32 {
-    let u = S * x;
-    u - a * u * u * u
+/// The pair's cubic, continued as a straight line past the knee. The bus loop gain `a*c'` then
+/// tops out at (knee/lim)^2 = 0.53, so the bus can always solve for what the channel saw.
+#[inline]
+fn cube(u: f32, xk: f32) -> f32 {
+    let au = u.abs();
+    if au <= xk {
+        u * u * u
+    } else {
+        (xk * xk * (3.0 * au - 2.0 * xk)).copysign(u)
+    }
+}
+
+/// The cubic term of the summing pair, run at 2x and filtered back down. The intermod of summed
+/// channels then stays below Nyquist instead of folding back as inharmonic grit (it sat only 5 dB
+/// under the real intermod at 44.1 kHz). Channel and bus run identical filters, and the bus
+/// solves for the input the channel saw, so one channel still cancels exactly.
+#[derive(Clone, Copy, Default)]
+struct Cubic2x {
+    up: Halfband2x,
+    dn: Halfband2x,
+}
+
+impl Cubic2x {
+    /// Gain from the current input to the even branch output, the same for both resamplers.
+    const EVEN: f32 = Halfband2x::C0[0] * Halfband2x::C0[1] * Halfband2x::C0[2];
+
+    /// Channel side: `x` in, encode units out, `u - a*LP(c(u))` with `u = S*x`.
+    fn encode(&mut self, x: f32, k: &Knee) -> f32 {
+        let u = S * x;
+        let (e, o) = self.up.upsample(u);
+        u - k.a * self.dn.downsample(cube(e, k.x), cube(o, k.x))
+    }
+
+    /// Bus side: the `x` that `encode` turned into `y` from this filter state. Past the knee it
+    /// eases into the monotonic limit, so a hot bus soft-clips instead of running away.
+    fn decode(&mut self, y: f32, k: &Knee) -> f32 {
+        // Both resamplers are linear in the current input: output = EVEN * input + what the state
+        // gives at zero input. The current sample reaches the cube at a gain of a*EVEN^2/2*c',
+        // at most 2e-4, so two fixed-point steps settle it below f32 precision.
+        let mut peek = *self;
+        let up0 = peek.up.upsample(0.0).0;
+        let dn0 = peek.dn.downsample(0.0, 0.0);
+        let lp = |u: f32| dn0 + 0.5 * Self::EVEN * cube(Self::EVEN * u + up0, k.x);
+        let mut u = y + k.a * lp(y);
+        u = y + k.a * lp(u);
+        let (e, o) = self.up.upsample(u);
+        let u = y + k.a * self.dn.downsample(cube(e, k.x), cube(o, k.x));
+        let au = u.abs();
+        let v = if au <= k.x { au } else { k.x + k.room * ((au - k.x) / k.room).tanh() };
+        v.copysign(u) / S
+    }
 }
 
 /// `f^-1` by Newton. Starts at the cubic-tail guess `y + a*y^3`, which is already within a few
@@ -213,18 +263,15 @@ fn inv_cubic(y: f32, a: f32, lim: f32) -> f32 {
     x
 }
 
-/// Everything `decode` needs that only depends on `a`. `limit` costs a sqrt and the knee needs a
+/// Everything the pair needs that only depends on `a`. `limit` costs a sqrt and the knee needs a
 /// whole extra inverse, so both are computed once per `a` instead of once per sample per side.
 /// `a` freezes once the summing ramp falls below an ulp, so a steady knob is a permanent cache hit.
 #[derive(Clone, Copy)]
 struct Knee {
     a: f32,
-    /// Monotonic boundary in encode units; also the Newton clamp bound.
-    lim: f32,
-    /// Knee position in each domain, the inverse's slope there, and the room left to `lim`.
+    /// Knee position in encode units and in `u`, and the room left from it to the monotonic limit.
     y: f32,
     x: f32,
-    slope: f32,
     room: f32,
 }
 
@@ -239,21 +286,8 @@ impl Knee {
         let lim = limit(a);
         let y = KNEE * 2.0 * lim / 3.0;
         let x = inv_cubic(y, a, lim);
-        Self { a, lim, y, x, slope: 1.0 / (1.0 - 3.0 * a * x * x), room: lim - x }
+        Self { a, y, x, room: lim - x }
     }
-}
-
-/// Exact `f^-1` up to the knee. Past it the inverse would steepen toward infinity at the cubic's
-/// turning point, so it continues with the knee's own slope and eases into the monotonic limit.
-/// Overload then sounds like a soft limiter instead of a sudden splatter.
-fn decode(y: f32, k: &Knee) -> f32 {
-    let ay = y.abs();
-    let x = if ay <= k.y {
-        inv_cubic(ay, k.a, k.lim)
-    } else {
-        k.x + k.room * (k.slope * (ay - k.y) / k.room).tanh()
-    };
-    x.copysign(y) / S
 }
 
 // ---------------------------------------------------------------- primitives
@@ -557,11 +591,11 @@ struct Transformer {
     phi: f32,
     u_prev: f32,
     dc: DcBlock,
-    up: Halfband2x,
-    dn: Halfband2x,
-    /// Downsampler for the untouched 2x signal: its phase is what the oversampler alone adds.
-    dn_ref: Halfband2x,
-    os2x: bool,
+    /// Two cascaded 2x stages: base rate to 2x, 2x to 4x. `os` (1, 2 or 4) says how many run.
+    up: [Halfband2x; 2],
+    /// Downsamplers for what the core changed; the dry signal never goes through them.
+    dn: [Halfband2x; 2],
+    os: u8,
     on: bool,
     /// Leaky-integrator coefficient; a per-unit corner so no two instances sound the same.
     alpha: f32,
@@ -600,10 +634,9 @@ impl Default for Transformer {
             phi: 0.0,
             u_prev: 0.0,
             dc: DcBlock::default(),
-            up: Halfband2x::default(),
-            dn: Halfband2x::default(),
-            dn_ref: Halfband2x::default(),
-            os2x: false,
+            up: [Halfband2x::default(); 2],
+            dn: [Halfband2x::default(); 2],
+            os: 1,
             on: false,
             alpha: 0.0,
             g_tgt: 1.0,
@@ -676,9 +709,8 @@ impl Transformer {
             self.phi = 0.0;
             self.u_prev = 0.0;
             self.dc = DcBlock { r: self.dc.r, ..DcBlock::default() };
-            self.up = Halfband2x::default();
-            self.dn = Halfband2x::default();
-            self.dn_ref = Halfband2x::default();
+            self.up = [Halfband2x::default(); 2];
+            self.dn = [Halfband2x::default(); 2];
             self.hyst.reset();
             self.lo.z = 0.0;
             self.band.z = 0.0;
@@ -693,15 +725,27 @@ impl Transformer {
         self.even_cur += sm * (self.even_tgt - self.even_cur);
         self.warm_k_cur += sm * (self.warm_k_tgt - self.warm_k_cur);
 
-        let out = if self.os2x {
-            let (u0, u1) = self.up.upsample(x);
-            let y0 = self.process_core(u0, load);
-            let y1 = self.process_core(u1, load);
-            // Only what the core changed goes through the halfband filters. The dry signal stays
-            // in phase with the input, so the bus adds no delay (it was about 2.5 samples).
-            x + self.dn.downsample(y0, y1) - self.dn_ref.downsample(u0, u1)
-        } else {
-            self.process_core(x, load)
+        // Only what the core changed goes back down through the halfband filters. The dry signal
+        // stays in phase with the input, so the bus adds no delay (it was about 2.5 samples).
+        let out = match self.os {
+            4 => {
+                let (a0, a1) = self.up[0].upsample(x);
+                let (u0, u1) = self.up[1].upsample(a0);
+                let (u2, u3) = self.up[1].upsample(a1);
+                let d0 = self.process_core(u0, load) - u0;
+                let d1 = self.process_core(u1, load) - u1;
+                let d2 = self.process_core(u2, load) - u2;
+                let d3 = self.process_core(u3, load) - u3;
+                let (e0, e1) = (self.dn[1].downsample(d0, d1), self.dn[1].downsample(d2, d3));
+                x + self.dn[0].downsample(e0, e1)
+            }
+            2 => {
+                let (u0, u1) = self.up[0].upsample(x);
+                let d0 = self.process_core(u0, load) - u0;
+                let d1 = self.process_core(u1, load) - u1;
+                x + self.dn[0].downsample(d0, d1)
+            }
+            _ => self.process_core(x, load),
         };
         if mix >= 1.0 {
             out
@@ -726,8 +770,10 @@ pub struct Console {
     /// `a` ramps so moving the Summing knob does not zipper the decode curve.
     a_tgt: f32,
     a_cur: f32,
-    /// `decode`'s sample-rate-independent constants, rebuilt only when `a_cur` moves.
+    /// The pair's sample-rate-independent constants, rebuilt only when `a_cur` moves.
     knee: Knee,
+    /// The 2x cubic of the pair: encoder in Channel mode, decoder in Bus mode.
+    cubic: [Cubic2x; 2],
     sm: f32,
     /// (seed, sample rate) the tolerance EQ was built for.
     eq_key: (u64, f32),
@@ -790,6 +836,7 @@ impl Console {
             a_tgt: 0.05,
             a_cur: 0.05,
             knee: Knee::default(),
+            cubic: [Cubic2x::default(); 2],
             sm: 1.0,
             eq_key: (u64::MAX, 0.0),
             profile: PROFILES[0],
@@ -872,8 +919,16 @@ impl Console {
 
         self.drive_tgt = if drive > 1e-4 { 1.0 } else { 0.0 };
         self.tone_tgt = drive / TONE_DRIVE_REF * p.tone;
-        let trans_os = self.sr < 88200.0;
-        let trans_sr = if trans_os { self.sr * 2.0 } else { self.sr };
+        // The core runs at 176.4 or 192 kHz whatever the session rate: at 2x, fifth-order products of
+        // the air stage still folded back into the audio band at full Drive.
+        let trans_os: u8 = if self.sr < 88_200.0 {
+            4
+        } else if self.sr < 176_400.0 {
+            2
+        } else {
+            1
+        };
+        let trans_sr = self.sr * trans_os as f32;
 
         // One seed stream drives every per-unit deviation, each side independently.
         for side in 0..2 {
@@ -881,7 +936,7 @@ impl Console {
             let (r1, r2, r3) = (rand01(&mut h), rand01(&mut h), rand01(&mut h));
 
             let t = &mut self.trans[side];
-            t.os2x = trans_os;
+            t.os = trans_os;
             // 4 Hz +-20%: how much of the low end the core actually sees.
             let corner = 4.0 * (0.8 + 0.4 * r1);
             t.alpha = (-TAU * corner / trans_sr).exp();
@@ -1003,19 +1058,19 @@ impl Console {
             Mode::Channel => {
                 if r.is_empty() {
                     for x in l.iter_mut() {
-                        let a = self.tick_channel();
+                        self.tick_channel();
                         let y = self.eq_at(0, sanitize(*x));
-                        *x = encode(self.emph[0].process(y), a);
+                        *x = self.cubic[0].encode(self.emph[0].process(y), &self.knee);
                     }
                     return;
                 }
                 let n = l.len().min(r.len());
                 for i in 0..n {
-                    let a = self.tick_channel();
+                    self.tick_channel();
                     let (xl, xr) = (sanitize(l[i]), sanitize(r[i]));
                     let (yl, yr) = (self.eq_at(0, xl), self.eq_at(1, xr));
-                    l[i] = encode(self.emph[0].process(yl), a);
-                    r[i] = encode(self.emph[1].process(yr), a);
+                    l[i] = self.cubic[0].encode(self.emph[0].process(yl), &self.knee);
+                    r[i] = self.cubic[1].encode(self.emph[1].process(yr), &self.knee);
                 }
             }
             Mode::Bus => {
@@ -1048,8 +1103,7 @@ impl Console {
                 if r.is_empty() {
                     for (i, x) in l.iter_mut().enumerate() {
                         self.tick_bus();
-                        let k = self.knee;
-                        let d = self.deemph[0].process(decode(*x, &k));
+                        let d = self.deemph[0].process(self.cubic[0].decode(*x, &self.knee));
                         let p_in = if !loading {
                             0.0
                         } else if has_sc {
@@ -1065,9 +1119,8 @@ impl Console {
                 let n = l.len().min(r.len());
                 for i in 0..n {
                     self.tick_bus();
-                    let k = self.knee;
-                    let dl = self.deemph[0].process(decode(l[i], &k));
-                    let dr = self.deemph[1].process(decode(r[i], &k));
+                    let dl = self.deemph[0].process(self.cubic[0].decode(l[i], &self.knee));
+                    let dr = self.deemph[1].process(self.cubic[1].decode(r[i], &self.knee));
                     // With no external sidechain routed, Load sags on this bus's own decoded sum
                     // so a single mix-bus instance still models power-supply sag under loud peaks.
                     let p_in = if !loading {
@@ -1133,23 +1186,19 @@ impl Console {
         }
     }
 
-    /// Advances every ramp by one sample and returns the current `a`.
+    /// Advances every ramp by one sample.
     #[inline]
-    fn tick_channel(&mut self) -> f32 {
+    fn tick_channel(&mut self) {
         self.ramp_a();
         self.ramp_clean();
         if self.xf < 1.0 {
             self.xf = (self.xf + self.xf_step).min(1.0);
         }
-        self.a_cur
     }
 
     #[inline]
     fn tick_bus(&mut self) {
         self.ramp_a();
-        if self.knee.a != self.a_cur {
-            self.knee = Knee::new(self.a_cur);
-        }
         if self.bus_settled {
             return;
         }
@@ -1183,7 +1232,8 @@ impl Console {
         }
     }
 
-    /// One sample of the Summing ramp, snapped once it is within 1e-7 of the target.
+    /// One sample of the Summing ramp, snapped once it is within 1e-7 of the target. Both ends
+    /// rebuild the knee from it, so a channel and the bus walk the same curve.
     #[inline]
     fn ramp_a(&mut self) {
         if self.a_cur != self.a_tgt {
@@ -1191,6 +1241,7 @@ impl Console {
             if (self.a_cur - self.a_tgt).abs() < 1e-7 {
                 self.a_cur = self.a_tgt;
             }
+            self.knee = Knee::new(self.a_cur);
         }
     }
 
@@ -1355,9 +1406,15 @@ mod tests {
         c
     }
 
-    /// A sine at \`freq\` and \`amp\`, run through the channel encoder with curve \`a\`.
+    /// `xs` through a fresh channel encoder with curve `a`.
+    fn encode_all(xs: impl IntoIterator<Item = f32>, a: f32) -> Vec<f32> {
+        let (mut c, k) = (Cubic2x::default(), Knee::new(a));
+        xs.into_iter().map(|x| c.encode(x, &k)).collect()
+    }
+
+    /// A sine at `freq` and `amp`, run through the channel encoder with curve `a`.
     fn encoded_tone(n: usize, freq: f32, amp: f32, a: f32) -> Vec<f32> {
-        (0..n).map(|i| encode(amp * (TAU * freq * i as f32 / SR).sin(), a)).collect()
+        encode_all((0..n).map(|i| amp * (TAU * freq * i as f32 / SR).sin()), a)
     }
 
     fn rng_audio(n: usize, seed: u64) -> Vec<f32> {
@@ -1448,7 +1505,7 @@ mod tests {
         c1.set(s);
         c0.snap();
         c1.snap();
-        let src: Vec<f32> = (0..n).map(|i| encode(0.6 * (TAU * 80.0 * i as f32 / SR).sin(), c0.a_cur)).collect();
+        let src = encode_all((0..n).map(|i| 0.6 * (TAU * 80.0 * i as f32 / SR).sin()), c0.a_cur);
         let (mut l0, mut r0) = (src.clone(), src.clone());
         let (mut l1, mut r1) = (src.clone(), src);
         c0.process_sc(Mode::Bus, &mut l0, &mut r0, BusFeed { load: 0.0, ..Default::default() });
@@ -1468,9 +1525,10 @@ mod tests {
 
     #[test]
     fn single_channel_nulls() {
-        for &x in &rng_audio(2000, 7) {
-            let y = encode(x, 0.35);
-            let back = decode(y, &Knee::new(0.35));
+        let x = rng_audio(2000, 7);
+        let (mut dec, k) = (Cubic2x::default(), Knee::new(0.35));
+        for (&x, y) in x.iter().zip(encode_all(x.iter().copied(), 0.35)) {
+            let back = dec.decode(y, &k);
             assert!((back - x).abs() < 1e-6, "x={x} back={back}");
         }
     }
@@ -1490,7 +1548,9 @@ mod tests {
                 let mut sum = vec![0.0f32; n];
                 let mut linear = vec![0.0f32; n];
                 let mut ph = Rng(seed);
+                let k = Knee::new(a);
                 for _ in 0..channels {
+                    let mut enc = Cubic2x::default();
                     // Same level on every channel, as if the mixer left the faders alone and
                     // simply piled on more tracks: the bus gets hotter and the cross-terms grow.
                     let gain = 0.04;
@@ -1503,16 +1563,17 @@ mod tests {
                         let x = gain
                             * ((TAU * 1000.0 * t + phase).sin()
                                 + (TAU * 1100.0 * t + phase2).sin());
-                        sum[i] += encode(x, a);
+                        sum[i] += enc.encode(x, &k);
                         linear[i] += x;
                     }
                 }
                 // Exactly what the plugin does: decode, then compare against a plain digital sum.
+                let mut dec = Cubic2x::default();
                 acc += sum
                     .iter()
                     .zip(&linear)
                     .map(|(&y, &x)| {
-                        let d = decode(y, &Knee::new(a)) - x;
+                        let d = dec.decode(y, &k) - x;
                         (d * d) as f64
                     })
                     .sum::<f64>();
@@ -1622,14 +1683,14 @@ mod tests {
         let mut c = snapped(Settings { summing: 0.0, drive: 0.0, channels: 2, seed: 0 });
         let frames = 4800;
         // The bus sees an encoded tone; the decode curve is what the knob moves.
-        let tone = |i: usize| encode(0.7 * (TAU * 1000.0 * i as f32 / SR).sin(), 0.05);
-        let mut l = (0..frames).map(tone).collect::<Vec<_>>();
+        let tone = encoded_tone(2 * frames, 1000.0, 0.7, 0.05);
+        let mut l = tone[..frames].to_vec();
         c.process(Mode::Bus, &mut l, &mut []);
         let steady = l.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
 
         // Jump the knob between two blocks; the seam must stay continuous.
         c.set(Settings { summing: 1.0, drive: 0.0, channels: 2, seed: 0 });
-        let mut l2 = (0..frames).map(tone).collect::<Vec<_>>();
+        let mut l2 = tone[frames..].to_vec();
         c.process(Mode::Bus, &mut l2, &mut []);
         let seam = (l2[0] - l[frames - 1]).abs();
         assert!(seam < steady, "zipper at the knob jump: {seam} vs {steady}");
@@ -1648,35 +1709,16 @@ mod tests {
         (2.0 * mag / x.len() as f64) as f32
     }
 
-    /// The cubic is memoryless, so near-Nyquist content generates a 3rd harmonic above Nyquist
-    /// that folds back. The transformer is not the culprit: the flux integrator starves the core
-    /// of treble and the number barely moves with Drive. Oversampling would fix it but break the
-    /// exact single-channel null, which is the headline property -- so this is the documented
-    /// bound instead. A 15 kHz tone at 0.9 (near 0 dBFS) is the worst case; at 0.5 it is 11 dB
-    /// better, and a real mix has nothing like that energy up there.
-    /// Two loud top-end tracks: 2*13k + 15k = 41 kHz folds back to 7 kHz. Pre-emphasis encodes the
-    /// top 6 dB lower, so that product must stay well down.
+    /// Two loud top-end tracks: 2*13.1k + 15.3k = 41.5 kHz folded back to 2.6 kHz at 44.1 kHz when
+    /// the cubic ran at the base rate, only 5 dB under the real intermod. The 2x cubic keeps every
+    /// fold under the halfband stopband, and the transformer's 4x core keeps it down at full Drive.
     #[test]
-    fn top_end_intermod_stays_down() {
-        let n = 48000;
-        let mut ch = Console::new(SR);
-        let mut bus = Console::new(SR);
-        let s = Settings { summing: 1.0, drive: 0.0, channels: 2, seed: 4 };
-        ch.set(s);
-        bus.set(s);
-        ch.snap();
-        bus.snap();
-        let tone = |f: f32| -> Vec<f32> { (0..n).map(|i| 0.5 * (TAU * f * i as f32 / SR).sin()).collect() };
-        let (mut a, mut b) = (tone(13_000.0), tone(15_000.0));
-        ch.process(Mode::Channel, &mut a, &mut []);
-        let mut ch2 = snapped(s);
-        ch2.process(Mode::Channel, &mut b, &mut []);
-        let mut sum: Vec<f32> = a.iter().zip(&b).map(|(x, y)| x + y).collect();
-        bus.process(Mode::Bus, &mut sum, &mut []);
-        let settled = &sum[9600..];
-        let fold = 20.0 * (goertzel(settled, 7000.0, SR) / goertzel(settled, 15_000.0, SR)).log10();
-        eprintln!("7 kHz fold product: {fold:.1} dB");
-        assert!(fold < -40.0, "fold product {fold} dB");
+    fn summed_top_end_does_not_fold_back() {
+        let s = Settings { summing: 1.0, drive: 1.0, ..Settings::default() };
+        let (imd, alias) = imd_alias_db(0, s, 44_100.0, 13_100.0, 15_300.0, -6.0, true);
+        assert!(imd > -55.0 && alias < -105.0, "clean: intermod {imd:.1}, alias {alias:.1} dB");
+        let (imd, alias) = imd_alias_db(0, s, 44_100.0, 13_100.0, 15_300.0, -6.0, false);
+        assert!(imd > -45.0 && alias < -85.0, "drive 1: intermod {imd:.1}, alias {alias:.1} dB");
     }
 
     #[test]
@@ -1878,8 +1920,9 @@ mod tests {
         };
         // [rms, peak, 90 Hz, 1 kHz, 5 kHz, 270 Hz]
         const GOLDEN_A: [f32; 6] = [0.37324882, 0.7514453, 0.49652952, 0.14792225, 0.09905893, 0.0017994096];
-        // Drive 0.9 scales the bus top shelf to 3x its default, so the top end moved on purpose.
-        const GOLDEN_B: [f32; 6] = [0.37616238, 0.77390444, 0.50016356, 0.1505657, 0.10215312, 0.01462973];
+        // Drive 0.9 scales the bus top shelf to 3x its default, so the top end moved on purpose. The
+        // 4x core moved the 5 kHz line by 2 %.
+        const GOLDEN_B: [f32; 6] = [0.3765057, 0.7701915, 0.5006819, 0.1517166, 0.10008113, 0.014596962];
         for (got, table) in [(run(0.35, 0.5, 3), GOLDEN_A), (run(0.7, 0.9, 11), GOLDEN_B)] {
             for (i, (g, w)) in got.iter().zip(&table).enumerate() {
                 let tol = (w.abs() * 0.02).max(1e-4);
@@ -1979,33 +2022,32 @@ mod tests {
         assert!(db < -40.0, "bass modulation {db} dB");
     }
 
+    /// The bus solves the channel's 2x cubic exactly up to the knee at any Summing, and past it
+    /// eases a held level into the monotonic limit without a kink.
     #[test]
-    fn decode_is_exact_below_the_knee_and_smooth_past_it() {
+    fn decode_inverts_encode_and_soft_clips_past_it() {
         for &a in &[0.05f32, 0.2, 0.35] {
-            let lim = limit(a);
             let k = Knee::new(a);
-            let yk = k.y;
-            // Below the knee: the exact inverse. `inv_cubic` runs a fixed number of Newton steps,
-            // so sweep the whole range including right up to the knee rather than trusting one
-            // probe point to prove the step count is enough.
-            let mut y = -0.99 * yk;
-            while y <= 0.99 * yk {
-                // Newton's job is to solve the cubic. Check the residual directly rather than
-                // against itself, so a too-small step count has nowhere to hide.
-                let x = decode(y, &k) * S;
-                let r = x - a * x * x * x - y;
-                assert!(r.abs() < 1e-6 * (1.0 + y.abs()), "a={a} y={y} residual={r}");
-                y += 0.01 * yk;
+            // A loud 3 kHz tone peaking just under the knee: the hardest case for the 2x filters.
+            let peak = 0.99 * k.x / S;
+            let x: Vec<f32> = (0..4800).map(|i| peak * (TAU * 3000.0 * i as f32 / SR).sin()).collect();
+            let mut dec = Cubic2x::default();
+            for (&x, y) in x.iter().zip(encode_all(x.iter().copied(), a)) {
+                let back = dec.decode(y, &k);
+                assert!((back - x).abs() < 1e-5 * (1.0 + x.abs()), "a={a} x={x} back={back}");
             }
-            // At the knee: continuous value and slope.
-            let e = 1e-4;
-            let (lo, at, hi) = (decode(yk - e, &k), decode(yk, &k), decode(yk + e, &k));
+            // A held level settles where the memoryless curve would.
+            let held = |y: f32| {
+                let mut d = Cubic2x::default();
+                (0..512).fold(0.0, |_, _| d.decode(y, &k))
+            };
+            let e = 1e-3;
+            let (lo, at, hi) = (held(k.y - e), held(k.y), held(k.y + e));
             let (s1, s2) = ((at - lo) / e, (hi - at) / e);
             assert!((s1 - s2).abs() < 0.02 * s1, "kink at the knee: {s1} vs {s2}");
-            // Far past it: bounded by the monotonic limit, never NaN.
             for &y in &[1.0f32, 10.0, 1e6] {
-                let x = decode(y, &k);
-                assert!(x.is_finite() && x <= lim / S + 1e-4, "y={y} x={x}");
+                let x = held(y);
+                assert!(x.is_finite() && x <= limit(a) / S + 1e-4, "y={y} x={x}");
             }
         }
     }
@@ -2102,10 +2144,10 @@ mod tests {
         };
         let a = 0.35f32;
         t("decode x2", &mut |n| {
-            let k = Knee::new(a);
+            let (k, mut d0, mut d1) = (Knee::new(a), Cubic2x::default(), Cubic2x::default());
             for i in 0..n {
                 let x = black_box(i as f32 * 1e-5);
-                black_box(decode(x, &k) + decode(x * 0.7, &k));
+                black_box(d0.decode(x, &k) + d1.decode(x * 0.7, &k));
             }
         });
         t("de-emphasis x2", &mut |n| {
@@ -2347,8 +2389,7 @@ mod tests {
             c.set(Settings { summing: 0.35, drive: 0.7, channels: 16, seed: 1 });
             c.snap();
             let n = sr as usize;
-            let tone: Vec<f32> =
-                (0..n).map(|i| encode(0.25 * (TAU * 1000.0 * i as f32 / sr).sin(), c.a_cur)).collect();
+            let tone = encode_all((0..n).map(|i| 0.25 * (TAU * 1000.0 * i as f32 / sr).sin()), c.a_cur);
             let (mut l, mut r) = (tone.clone(), tone);
             c.process(Mode::Bus, &mut l, &mut r);
             let tail = &l[n / 2..];
@@ -2705,6 +2746,176 @@ mod tests {
                 pair_phase(0.0, false, f),
                 pair_phase(0.3, false, f)
             );
+        }
+    }
+
+    const FFT_N: usize = 1 << 16;
+
+    /// Blackman-Harris power spectrum of the last `FFT_N` samples, bins 0..N/2.
+    fn power_spectrum(x: &[f32]) -> Vec<f64> {
+        use std::f64::consts::TAU as T;
+        let n = FFT_N;
+        let x = &x[x.len() - n..];
+        let mut re: Vec<f64> = x
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| {
+                let t = T * i as f64 / n as f64;
+                v as f64 * (0.35875 - 0.48829 * t.cos() + 0.14128 * (2.0 * t).cos() - 0.01168 * (3.0 * t).cos())
+            })
+            .collect();
+        let mut im = vec![0.0f64; n];
+        let mut j = 0;
+        for i in 1..n {
+            let mut bit = n >> 1;
+            while j & bit != 0 {
+                j ^= bit;
+                bit >>= 1;
+            }
+            j |= bit;
+            if i < j {
+                re.swap(i, j);
+                im.swap(i, j);
+            }
+        }
+        let mut len = 2;
+        while len <= n {
+            let ang = -T / len as f64;
+            for start in (0..n).step_by(len) {
+                for k in 0..len / 2 {
+                    let (s, c) = (ang * k as f64).sin_cos();
+                    let (a, b) = (start + k, start + k + len / 2);
+                    let (tr, ti) = (re[b] * c - im[b] * s, re[b] * s + im[b] * c);
+                    re[b] = re[a] - tr;
+                    im[b] = im[a] - ti;
+                    re[a] += tr;
+                    im[a] += ti;
+                }
+            }
+            len <<= 1;
+        }
+        (0..n / 2).map(|k| re[k] * re[k] + im[k] * im[k]).collect()
+    }
+
+    /// Nearest frequency that falls exactly on an FFT bin, so the window leaks nothing.
+    fn on_bin(f: f32, sr: f32) -> f32 {
+        (f * FFT_N as f32 / sr).round() * sr / FFT_N as f32
+    }
+
+    /// Power near `want` (legit products) and everything else in 20 Hz..20 kHz, both in dB
+    /// against the power near `fund`. The rest is aliasing: the noise floor is off.
+    fn split_db(p: &[f64], sr: f32, fund: &[f32], want: &[f32]) -> (f64, f64) {
+        let bin = |f: f32| (f * FFT_N as f32 / sr).round() as i64;
+        let near = |k: i64, fs: &[f32]| fs.iter().any(|&f| (k - bin(f)).abs() <= 6);
+        let (mut pf, mut pw, mut pr) = (0.0f64, 0.0f64, 0.0f64);
+        for (k, &v) in p.iter().enumerate() {
+            let f = k as f32 * sr / FFT_N as f32;
+            if !(20.0..=20_000.0).contains(&f) {
+                continue;
+            }
+            let k = k as i64;
+            if near(k, fund) {
+                pf += v;
+            } else if near(k, want) {
+                pw += v;
+            } else {
+                pr += v;
+            }
+        }
+        let db = |v: f64| 10.0 * (v.max(1e-30) / pf).log10();
+        (db(pw), db(pr))
+    }
+
+    /// Each signal through its own channel instance, summed, then one bus with its noise off.
+    fn quiet_mix(model: usize, s: Settings, sr: f32, chans: &[Vec<f32>], clean: bool) -> Vec<f32> {
+        let n = chans[0].len();
+        let mut sum = vec![0.0f32; n];
+        for sig in chans {
+            let mut ch = Console::new(sr);
+            ch.set(s);
+            ch.snap();
+            let (mut l, mut r) = (sig.clone(), sig.clone());
+            ch.process(Mode::Channel, &mut l, &mut r);
+            sum.iter_mut().zip(&l).for_each(|(a, b)| *a += b);
+        }
+        let mut bus = Console::new(sr);
+        bus.set_model(model);
+        bus.set(s);
+        bus.snap();
+        bus.noise_tgt = 0.0;
+        bus.noise_cur = 0.0;
+        let (mut l, mut r) = (sum.clone(), sum);
+        bus.process_sc(Mode::Bus, &mut l, &mut r, BusFeed { clean, ..BusFeed::default() });
+        l
+    }
+
+    fn tone(f: f32, amp: f32, sr: f32, n: usize) -> Vec<f32> {
+        (0..n).map(|i| amp * (std::f64::consts::TAU * f as f64 * i as f64 / sr as f64).sin() as f32).collect()
+    }
+
+    /// (THD, alias) in dB of one tone through a channel + bus pair, harmonics up to Nyquist legit.
+    fn alias_db(model: usize, drive: f32, sr: f32, f: f32, dbfs: f32) -> (f64, f64) {
+        let f = on_bin(f, sr);
+        let s = Settings { drive, ..Settings::default() };
+        let x = tone(f, 10f32.powf(dbfs / 20.0), sr, FFT_N + 16_384);
+        let out = quiet_mix(model, s, sr, &[x], false);
+        let harm: Vec<f32> = (2..64).map(|k| k as f32 * f).filter(|&h| h < sr / 2.0).collect();
+        split_db(&power_spectrum(&out), sr, &[f], &harm)
+    }
+
+    /// (IMD, alias) in dB of two tones on two channels: every m*f1 + n*f2 below Nyquist is legit.
+    fn imd_alias_db(model: usize, s: Settings, sr: f32, f1: f32, f2: f32, dbfs: f32, clean: bool) -> (f64, f64) {
+        let (f1, f2) = (on_bin(f1, sr), on_bin(f2, sr));
+        let amp = 10f32.powf(dbfs / 20.0);
+        let n = FFT_N + 16_384;
+        let out = quiet_mix(model, s, sr, &[tone(f1, amp, sr, n), tone(f2, amp, sr, n)], clean);
+        let mut want = Vec::new();
+        for m in -12i32..=12 {
+            for k in -12i32..=12 {
+                let f = (m as f32 * f1 + k as f32 * f2).abs();
+                if f > 0.0 && f < sr / 2.0 && (m.abs() + k.abs()) <= 13 {
+                    want.push(f);
+                }
+            }
+        }
+        split_db(&power_spectrum(&out), sr, &[f1, f2], &want)
+    }
+
+    /// Aliasing table. Run with `cargo test --release --lib -- --ignored alias_table --nocapture`.
+    #[test]
+    #[ignore]
+    fn alias_table() {
+        let names = ["Neutral", "Neve", "SSL", "API", "Harrison", "Dangerous"];
+        for sr in [44_100.0f32, 48_000.0] {
+            println!("--- {sr} Hz, one tone, THD / alias dB");
+            for (m, name) in names.iter().enumerate() {
+                let mut line = format!("{name:9}");
+                for drive in [0.3f32, 1.0] {
+                    for (f, l) in [(1000.0f32, -6.0f32), (5000.0, -6.0), (9000.0, -6.0), (15_000.0, -6.0)] {
+                        let (t, a) = alias_db(m, drive, sr, f, l);
+                        line += &format!(" | d{drive} {f}: {t:6.1} {a:6.1}");
+                    }
+                }
+                println!("{line}");
+            }
+            let mut over = String::from("--- over the knee, Summing 1, Drive 0, THD / alias dB:");
+            for (f, l) in [(1000.0f32, 5.0f32), (3100.0, 5.0), (9000.0, 5.0), (3100.0, 9.0)] {
+                let f = on_bin(f, sr);
+                let s = Settings { summing: 1.0, drive: 0.0, ..Settings::default() };
+                let out = quiet_mix(0, s, sr, &[tone(f, 10f32.powf(l / 20.0), sr, FFT_N + 16_384)], false);
+                let harm: Vec<f32> = (2..64).map(|k| k as f32 * f).filter(|&h| h < sr / 2.0).collect();
+                let (t, a) = split_db(&power_spectrum(&out), sr, &[f], &harm);
+                over += &format!(" | {f:.0} Hz +{l}: {t:6.1} {a:6.1}");
+            }
+            println!("{over}");
+            println!("--- {sr} Hz, two channels 13.1k + 15.3k, IMD / alias dB");
+            for summing in [0.35f32, 1.0] {
+                for l in [-12.0f32, -6.0] {
+                    let (i, a) = imd_alias_db(0, Settings { summing, ..Settings::default() }, sr, 13_100.0, 15_300.0, l, true);
+                    let (i2, a2) = imd_alias_db(0, Settings { summing, drive: 1.0, ..Settings::default() }, sr, 13_100.0, 15_300.0, l, false);
+                    println!("summing {summing} {l} dBFS: clean {i:6.1} {a:6.1} | drive1 {i2:6.1} {a2:6.1}");
+                }
+            }
         }
     }
 }

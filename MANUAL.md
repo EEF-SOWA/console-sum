@@ -32,8 +32,10 @@ The amount. On a channel it bends the signal with `f(x) = x − a·x³`; on the 
 120 Hz and above 5 kHz, and the bus restores exactly that after decoding. One track through the
 plugin on **Clean** comes back within 10⁻⁶ (−120 dB). Two tracks intermodulate; sixteen do more.
 The emphasis keeps that interaction out of the places where it sounds bad. Measured with Summing
-at 100 %: a loud 50 Hz track puts sidebands on a 1 kHz track at −44 dB instead of −32 dB, and two
-loud top-end tracks fold back a product at −48 dB instead of −34 dB.
+at 100 %: a loud 50 Hz track puts sidebands on a 1 kHz track at −44 dB instead of −32 dB. The
+cubic runs at 2× on both ends, so intermod that lands above Nyquist is filtered out instead of
+folding back into the audio band as inharmonic grit: two loud top-end tracks leave nothing folded
+above −116 dB (−53 dB when the cubic ran at the base rate).
 
 **It must be identical on the channel and bus instances.** A mismatch is a different decode
 curve and it will sound wrong, so the instances in one host process always stay in step
@@ -161,10 +163,12 @@ plugin binary loaded.
 
 - Not a tape/console "colour" plugin. There is no EQ curve to pick and no drive preset that makes
   it sound like a specific desk.
-- Not an oversampled design. Oversampling would break the exact single-channel null, which is the
-  point of the design. Only the bus transformer core runs at 2× (zero-latency polyphase halfband
-  IIR below 88.2 kHz): one track through the bus measures −109 dBc at 15 kHz −6 dBFS, and the
-  pre-emphasis lowers what summed top-end tracks fold back.
+- Not a latency-adding oversampler. The cubic pair runs at 2× on both ends through zero-latency
+  polyphase halfband IIR filters, and the bus solves the channel's filtered curve exactly, so one
+  track still cancels. The transformer core runs at 4× (2× at 88.2 and 96 kHz, 1× from 176.4 kHz),
+  so it sees the same rate in every session, and only what the core changes goes through the
+  filters: the dry signal keeps its phase. One limit is left: past the knee the bus soft-clips at
+  the session rate, so overs alias (about −59 dB for a 3 kHz tone at +5 dBFS, Summing 100 %).
 - Not a compressor. **Load** moves distortion and bandwidth, not level.
 
 ---
@@ -177,21 +181,22 @@ plugin binary loaded.
 | One track through the plugin, Clean | < 10⁻⁶ (−120 dB) |
 | THD at defaults, 50 Hz / 1 kHz @ −18 dBFS | −57 / −76 dB |
 | H2 over H3 at 1 kHz, Drive 30 %, −20 to −3 dBFS | 8 to 12 dB |
-| H2 at 5 kHz @ −18 dBFS, Drive 30 % (H3 −100 dB) | −70 dB |
-| Frequency response at defaults, 32 Hz / 20 kHz | −0.23 / +0.78 dB |
+| H2 at 5 kHz @ −18 dBFS, Drive 30 % (H3 −95 dB) | −64 dB |
+| Frequency response at defaults, 32 Hz / 20 kHz | −0.18 / +0.79 dB |
 | IMD (SMPTE 60 Hz + 7 kHz) at defaults | −43 dB |
 | Bass sidebands on a 7 kHz tone (60 Hz at −6 dBFS) | −57 dB |
-| Alias spur, 15 kHz @ −6 dBFS | −109 dBc |
-| Two loud top-end tracks, folded product | −48 dB |
+| Alias spur, 15 kHz @ −6 dBFS | −118 dBc |
+| Everything folded back, 15 kHz @ −6 dBFS, Drive 30 % / 100 %, 44.1 kHz | −111 / −92 dB |
+| Everything folded back, two tracks at 13.1 + 15.3 kHz, −6 dBFS, Summing 100 %, 44.1 kHz | −116 dB (Drive 100 %: −89 dB) |
 | Crosstalk, Drive 0 → 1 | −74 dB → −60 dB |
 | Noise floor, 16 channels | −108.5 dBFS RMS (about −120 for one, −105 for 32) |
 | Output identical at any host block size (1 / 64 / 4096) | yes |
 | 1 kHz gain across 44.1 / 48 / 96 kHz (Drive 70 %), and H3 within 1.5 dB | within 0.1 dB |
 | Latency | 0 samples |
 | Phase against the input, 1 to 16 kHz, Drive 30 % | within 4 degrees |
-| CPU, 32-channel bus instance | ~1.8 % of one core |
-| CPU, 1 channel instance | ~0.07 % of one core |
-| CPU, 100-track session (100 channels + 1 bus) | ~9 % of one core |
+| CPU, 32-channel bus instance | ~4.5 % of one core |
+| CPU, 1 channel instance | ~0.15 % of one core |
+| CPU, 100-track session (100 channels + 1 bus) | ~19 % of one core |
 
 How these were measured, and how bx_console compares on the same host, is in
 `docs/validation/2026-11-11-bx-reference/`.

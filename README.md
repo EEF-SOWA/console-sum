@@ -4,15 +4,15 @@ A summing console you insert and forget. The interaction grows with the number o
 the channel encoder and the bus decoder are an exact mathematical pair — one track cancels to the
 last bit, thirty-two do not.
 
-VST3, standalone and a Max for Live device, 0 samples latency, ~1.8 % of one core for a 32-channel bus.
+VST3, standalone and a Max for Live device, 0 samples latency, ~4.5 % of one core for a 32-channel bus.
 
 See [MANUAL.md](MANUAL.md) for how to use it, what the controls do, and the measured limits.
 
 ## Build
 
 ```sh
-cargo test                      # 65 tests: null, IMD growth, hysteresis, loading, block-size
-                                #   and sample-rate invariance, golden render
+cargo test                      # 67 tests: null, IMD growth, aliasing, hysteresis, loading,
+                                #   block-size and sample-rate invariance, golden render
 cargo run --release --bin console_sum            # standalone, no DAW needed
 cargo run --release -p xtask -- bundle console_sum --release
 # -> target/bundled/console_sum.{vst3,app}
@@ -25,7 +25,8 @@ cp -R target/bundled/console_sum.vst3 ~/Library/Audio/Plug-Ins/VST3/
 ```
 
 Measure the DSP (ignored by default; prints gain, H2, H3, DC, aliasing):
-`cargo test --release --lib -- --ignored bench_table --nocapture`.
+`cargo test --release --lib -- --ignored bench_table --nocapture`. Folded energy per model and
+Drive: `cargo test --release --lib -- --ignored alias_table --nocapture`.
 To compare against the reference plugins, re-run `tools/measure.py` and diff against
 `docs/validation/2026-11-11-bx-reference/`.
 
