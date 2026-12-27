@@ -292,11 +292,11 @@ fn render_screenshots() {
     let channel = View { mode: Mode::Channel, model: Model::Neutral, clean: false, rms: 0.1, peak: 0.0, clip: false };
     let bus = View { mode: Mode::Bus, model: Model::Neve, peak: 0.42, ..channel };
     let shots = [
-        ("ui-channel", channel),
-        ("ui-bus", bus),
-        ("ui-channel-clean", View { clean: true, ..channel }),
-        ("ui-bus-clean", View { clean: true, ..bus }),
-        ("ui-bus-clip", View { clip: true, rms: 0.3, ..bus }),
+        ("sumzero-channel-ui", channel),
+        ("sumzero-bus-ui", bus),
+        ("sumzero-channel-ui-clean", View { clean: true, ..channel }),
+        ("sumzero-bus-ui-clean", View { clean: true, ..bus }),
+        ("sumzero-bus-ui-clip", View { clip: true, rms: 0.3, ..bus }),
     ];
     std::thread::scope(|threads| {
         for (name, view) in shots {

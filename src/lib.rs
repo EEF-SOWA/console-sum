@@ -235,9 +235,9 @@ impl Default for ConsoleSum {
 }
 
 impl Plugin for ConsoleSum {
-    const NAME: &'static str = "Console Sum";
+    const NAME: &'static str = "SUMZERO";
     const VENDOR: &'static str = "EON Audio";
-    const URL: &'static str = "";
+    const URL: &'static str = "https://github.com/EEF-SOWA/sumzero";
     const EMAIL: &'static str = "";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 

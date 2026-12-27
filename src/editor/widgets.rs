@@ -240,7 +240,7 @@ pub fn draw_bottom_plate(painter: &Painter, rect: Rect, tag: &str) {
         painter,
         pos2(rect.left() + 26.0, mid),
         Align2::LEFT_CENTER,
-        "CONSOLE SUM",
+        "SUMZERO",
         theme::font_silk_bold(theme::FS_VALUE),
         theme::TEXT,
     );
@@ -395,7 +395,7 @@ fn bank_widths(legends: &[f32], avail: f32, gap: f32) -> Vec<f32> {
 /// Every console model as its own key, so the choice is visible and one click away.
 pub fn model_bank(ui: &mut Ui, setter: &ParamSetter, param: &EnumParam<Model>) {
     const HINTS: [&str; 6] = [
-        "The original Console Sum voicing",
+        "The original SUMZERO voicing",
         "Transformer core: low end first, gentle Drive",
         "Very clean until pushed, then breaks up hard",
         "Core into a transformer, bass bleeds between L and R",

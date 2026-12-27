@@ -1,151 +1,161 @@
-# Console Sum
+# SUMZERO
 
-**English** | [한국어](README.ko.md)
+**한국어** | [English](README.en.md)
 
-Analog-style console summing as a VST3 plugin. Put one instance on every track in **Channel** mode
-and one on the mix bus in **Bus** mode. The channel encoder and the bus decoder are an exact
-mathematical pair, so one track cancels out and the character comes only from tracks meeting on the
-bus: the more tracks, the more they interact.
+VST3 플러그인으로 구현한 아날로그 스타일 콘솔 서밍(console summing)입니다. 모든 트랙에 **Channel** 모드로 하나씩 걸고, 믹스 버스에 **Bus** 모드로 하나를 겁니다. 채널 인코더와 버스 디코더는 수학적으로 정확히 역함수 쌍을 이루므로 단일 트랙만 통과할 때는 변화가 상쇄되며, 여러 트랙이 버스에서 만날 때만 캐릭터가 생겨납니다. 트랙 수가 많을수록 상호작용이 커집니다.
 
 <p align="center">
-  <img src="docs/ui-channel.png" width="384" alt="Console Sum in Channel mode: VU meter, Fader, Summing and the linked channel count">
-  <img src="docs/ui-bus.png" width="384" alt="Console Sum in Bus mode: VU meter, six console models, Drive, Summing, Channels, Output, Bleed and Load">
+  <img src="docs/sumzero-channel-ui.png" width="384" alt="Channel 모드의 SUMZERO: VU 미터, Fader, Summing 및 연동된 채널 수">
+  <img src="docs/sumzero-bus-ui.png" width="384" alt="Bus 모드의 SUMZERO: VU 미터, 6개 콘솔 모델, Drive, Summing, Channels, Output, Bleed 및 Load">
 </p>
 
-*Both screenshots are rendered by the plugin's own UI code with sample settings and levels.*
+*두 스크린샷 모두 샘플 설정과 레벨을 적용해 플러그인 자체 UI 코드로 렌더링한 이미지입니다.*
 
-- **Six console models** on the bus: Neutral, Neve, SSL, API, Harrison and Dangerous.
-- **Linked instances**: Summing is shared by every instance in the same host process, and the bus
-  counts the live channels for you.
-- **Every instance is a different unit**: small per-unit tolerances in EQ, gain, harmonics and noise.
-- **0 samples of latency**, about 4.5 % of one core for a 32-channel bus.
-- **Max for Live device** that hosts the VST3 and links with it.
+## 다운로드
 
-[MANUAL.md](MANUAL.md) explains every control and lists the measured limits.
+**[최신 릴리스 다운로드](https://github.com/EEF-SOWA/sumzero/releases/latest)**
 
-## Quick start
+| 파일 | 내용물 |
+| --- | --- |
+| **macOS ZIP** (`SUMZERO-macOS.zip`, Apple Silicon) | `VST3` / `Standalone` + `INSTALL.txt` |
+| **Windows x64 ZIP** (`SUMZERO-Windows-x64.zip`) | `VST3` / `Standalone` + `INSTALL.txt` |
 
-1. Insert Console Sum on every track, before the DAW fader. Leave it on **Channel**.
-2. Insert it on the mix bus and switch it to **Bus**.
-3. Keep the DAW faders at 0 dB and mix with the plugin's **Fader**. Aim for peaks near 0 VU
-   (−18 dBFS).
-4. Pick a console model on the bus, then set **Drive** and **Summing**.
+CLAP과 AU는 제공하지 않습니다. DAW를 종료하고 파일을 아래 폴더에 복사한 뒤 플러그인을 다시 스캔하세요.
 
-## Controls
+**macOS**
 
-| Control | Mode | Function |
+- VST3: `~/Library/Audio/Plug-Ins/VST3/`
+- Standalone (`.app`): `/Applications/`
+
+모든 사용자용으로 설치하려면 `~/Library` 대신 `/Library`를 사용합니다.
+
+**Windows**
+
+- VST3: `C:\Program Files\Common Files\VST3\`
+- Standalone (`.exe`): 원하는 폴더에서 실행
+
+macOS 빌드는 ad-hoc 서명만 되어 있고 공증(notarization)은 받지 않아 처음 실행할 때 차단될 수 있습니다. 해결 방법은 ZIP 안의 `INSTALL.txt`에 있습니다.
+
+## 특징
+
+- **버스용 6가지 콘솔 모델**: Neutral, Neve, SSL, API, Harrison, Dangerous.
+- **인스턴스 간 연동**: 같은 호스트 프로세스 내 모든 인스턴스가 Summing 값을 공유하며, 버스가 활성 채널 수를 자동으로 집계합니다.
+- **인스턴스별 고유 개체(Unit)**: EQ, 게인, 배음, 노이즈에 미세한 개체 편차(tolerance)를 부여합니다.
+- **0샘플 레이턴시**, 32채널 버스 기준 단일 코어 CPU 점유율 약 4.5 %.
+- VST3를 호스팅하고 연동하는 **Max for Live 디바이스**를 제공합니다.
+
+모든 컨트롤의 상세 설명과 실측 한계치는 [MANUAL.md](MANUAL.md)에서 확인할 수 있습니다.
+
+## 빠른 시작
+
+1. 모든 트랙의 DAW 페이더 앞단에 SUMZERO를 걸고 기본값인 **Channel** 모드로 둡니다.
+2. 믹스 버스에 SUMZERO를 걸고 **Bus** 모드로 전환합니다.
+3. DAW 페이더는 0 dB로 고정하고 플러그인의 **Fader**로 믹싱합니다. 피크가 0 VU(−18 dBFS) 부근에 오도록 맞추세요.
+4. 버스에서 콘솔 모델을 고른 뒤 **Drive**와 **Summing**을 조절합니다.
+
+## 컨트롤
+
+| 컨트롤 | 모드 | 기능 |
 |---|---|---|
-| Fader | Channel | Level before the encoder, −60 to +12 dB |
-| Summing | Both | Amount of interaction between tracks. Shared by all linked instances |
-| Model | Bus | Which console the bus behaves like |
-| Drive | Bus | How hard the output stage is pushed. **Zero**, **Light** and **Heavy** are starting points |
-| Channels | Bus | Track count the console reacts to: bandwidth, drive and noise. **Auto CH** counts live instances |
-| Output | Bus | Makeup gain after the decoder, −12 to +12 dB |
-| Bleed, Load | Bus | Crosstalk source and supply sag, driven by a sidechain. No effect with nothing routed |
-| Unit | Both | This instance's tolerances. **CAL** is the calibrated unit, **RND** picks a random one |
-| Clean | Both | Runs only the encode/decode pair. The controls it bypasses fade on the panel |
+| Fader | Channel | 인코더 앞단 레벨 조절, −60 ~ +12 dB |
+| Summing | Both | 트랙 간 상호작용 강도. 연동된 모든 인스턴스가 공유 |
+| Model | Bus | 버스가 모방할 콘솔 모델 선택 |
+| Drive | Bus | 출력단 구동 강도. **Zero**, **Light**, **Heavy**를 기준점으로 제공 |
+| Channels | Bus | 콘솔이 반응하는 트랙 수(대역폭, 드라이브, 노이즈에 영향). **Auto CH**는 활성 인스턴스 수를 자동 반영 |
+| Output | Bus | 디코더 후단 메이크업 게인, −12 ~ +12 dB |
+| Bleed, Load | Bus | 사이드체인으로 구동되는 크로스토크 소스 및 전원부 새그(sag). 라우팅이 없으면 동작하지 않음 |
+| Unit | Both | 현재 인스턴스의 개체 편차. **CAL**은 캘리브레이션된 기준 개체, **RND**는 무작위 개체 선택 |
+| Clean | Both | 인코드/디코드 쌍만 실행. 바이패스되는 컨트롤은 패널에서 흐리게 표시 |
 
-Drag a knob to set it, hold Shift for fine steps, double-click to type, and Cmd/Ctrl-click to reset.
+노브를 드래그해 조절하며, Shift 키로 미세 조절, 더블클릭으로 수치 직접 입력, Cmd/Ctrl+클릭으로 초기화를 할 수 있습니다.
 
-### Console models
+### 콘솔 모델
 
-| Model | THD, 1 kHz at −2 dBFS, Drive 30 % | THD, 100 Hz at −2 dBFS, Drive 100 % | Character |
+| 모델 | THD, 1 kHz @ −2 dBFS, Drive 30 % | THD, 100 Hz @ −2 dBFS, Drive 100 % | 특성 |
 |---|---|---|---|
-| Neutral | −51.5 dB | −17.8 dB | The original Console Sum voicing |
-| Neve | −63.9 dB | −34.2 dB, even | Transformer core, low end first, a little noisier |
-| SSL | −90.2 dB | −25.9 dB, odd | Very clean until pushed, then breaks up hard |
-| API | −74.2 dB | −25.2 dB, odd | Steeper bass corner, bass bleeds between L and R |
-| Harrison | −78.6 dB | −33.7 dB, even | Mild core, low crosstalk |
-| Dangerous | −84.4 dB | −38.2 dB, even | Almost no core, flat to 50 kHz |
+| Neutral | −51.5 dB | −17.8 dB | SUMZERO 오리지널 보이싱 |
+| Neve | −63.9 dB | −34.2 dB, even | 트랜스포머 코어, 저역부터 반응, 약간의 노이즈 증가 |
+| SSL | −90.2 dB | −25.9 dB, odd | 밀어붙이기 전까지 매우 깨끗하며 한계점에서 강하게 브레이크업 |
+| API | −74.2 dB | −25.2 dB, odd | 가파른 저역 코너, L/R 간 저역 블리드(bleed) 발생 |
+| Harrison | −78.6 dB | −33.7 dB, even | 완만한 코어 특성, 낮은 크로스토크 |
+| Dangerous | −84.4 dB | −38.2 dB, even | 코어 색채가 거의 없으며 50 kHz까지 평탄 |
 
-The models are built from published specifications, not from the circuits or from recordings of the
-hardware. Sources and design choices are in
-[docs/2026-11-18-console-model-targets.md](docs/2026-11-18-console-model-targets.md).
+각 모델은 실제 회로나 하드웨어 녹음이 아닌 공개 스펙(published specifications)을 바탕으로 설계했습니다. 참고 자료와 설계 결정은 [docs/2026-11-18-console-model-targets.md](docs/2026-11-18-console-model-targets.md)에 정리되어 있습니다.
 
-## Formats
+## 지원 포맷
 
-| Format | Status |
+| 포맷 | 상태 |
 |---|---|
-| VST3 | macOS and Windows, built by CI |
-| Standalone | macOS and Windows, built by CI |
-| Max for Live | `max/ConsoleSum.amxd`, needs the VST3 installed |
-| AU, CLAP | Not provided |
+| VST3 | macOS 및 Windows, CI 빌드 |
+| Standalone | macOS 및 Windows, CI 빌드 |
+| Max for Live | `max/ConsoleSum.amxd`, VST3 사전 설치 필요 |
+| AU, CLAP | 미제공 |
 
-There are no signed or notarized builds and no installer yet, so build from source.
+빌드된 파일은 [다운로드](#다운로드)에서 받을 수 있습니다. 공증된 빌드와 인스톨러는 아직 없습니다. `ConsoleSum.amxd`는 ZIP에 없으므로 이 저장소에서 받으세요.
 
-## Build and install
+## 빌드 및 설치
 
-You need a stable Rust toolchain.
+안정(stable) Rust 툴체인이 필요합니다.
 
 ```sh
-cargo run --release -p xtask -- bundle console_sum --release   # target/bundled/console_sum.{vst3,app}
-cp -R target/bundled/console_sum.vst3 ~/Library/Audio/Plug-Ins/VST3/   # macOS, current user
-cargo run --release --bin console_sum                          # standalone, no DAW needed
+cargo run --release -p xtask -- bundle console_sum --release   # target/bundled/SUMZERO.{vst3,app}
+cp -R target/bundled/SUMZERO.vst3 ~/Library/Audio/Plug-Ins/VST3/   # macOS, 현재 사용자
+cargo run --release --bin console_sum                          # 스탠드얼론 (DAW 불필요)
 ```
 
 ### Max for Live
 
-Install the VST3 first, then copy `max/ConsoleSum.amxd` to
-`User Library/Presets/Audio Effects/Max Audio Effect/`. The device exposes Mode, Model, Summing,
-Drive, Fader, Output, Channels, Unit and Clean; **EDIT** opens the full plugin window. Bleed and Load
-are left out because they need a sidechain. `python3 tools/make_amxd.py` rebuilds the device.
+먼저 `SUMZERO.vst3`를 설치한 뒤 `max/ConsoleSum.amxd` 파일을 `User Library/Presets/Audio Effects/Max Audio Effect/`에 복사합니다. 이 디바이스는 Mode, Model, Summing, Drive, Fader, Output, Channels, Unit, Clean 파라미터를 노출하며 **EDIT** 버튼으로 전체 플러그인 창을 엽니다. Bleed와 Load는 사이드체인이 필요해 제외되었습니다. `python3 tools/make_amxd.py`로 디바이스를 다시 빌드할 수 있습니다.
 
-## Test
+## 테스트
 
 ```sh
-cargo test                     # DSP, link and UI layout
+cargo test                     # DSP, 인스턴스 연동 및 UI 레이아웃
 cargo clippy --all-targets
-python3 tools/render_ui.py     # redraws both screenshots, no window or GPU needed
+python3 tools/render_ui.py     # 두 스크린샷 재생성 (창 및 GPU 불필요)
 ```
 
-The DSP tests cover the single-track null, intermodulation growth, aliasing, block sizes, sample
-rates, non-finite input and a golden render. The layout test draws both modes with every model and
-fails on clipped text, overlapping text or content that does not fit.
+DSP 테스트는 단일 트랙 널(null), 상호변조(intermodulation) 증가, 에일리어싱, 블록 크기, 샘플레이트, 비유한(non-finite) 입력 및 골든 렌더를 검증합니다. 레이아웃 테스트는 모든 모델에 대해 두 모드를 렌더링해 텍스트 잘림, 겹침 또는 영역 초과가 발생하면 실패 처리합니다.
 
-On Linux the build needs the X11, XCB, OpenGL, ALSA and JACK development packages.
+Linux에서 빌드하려면 X11, XCB, OpenGL, ALSA, JACK 개발 패키지가 필요합니다.
 
-Measurement tables, ignored by default:
+기본 실행에서 무시되는(ignored) 계측 테이블 테스트:
 
 ```sh
-cargo test --release --lib -- --ignored bench_table --nocapture   # gain, H2, H3, DC, aliasing
-cargo test --release --lib -- --ignored alias_table --nocapture   # folded energy per model and Drive
+cargo test --release --lib -- --ignored bench_table --nocapture   # 게인, H2, H3, DC, 에일리어싱
+cargo test --release --lib -- --ignored alias_table --nocapture   # 모델 및 Drive별 폴드(folded) 에너지
 ```
 
-## Validation status
+## 검증 현황
 
-| Gate | Status |
+| 게이트 | 상태 |
 |---|---|
 | `cargo test` | Passes: 73 tests, 7 ignored (macOS arm64 & Linux x86_64, 2026-12-27) |
-| `cargo clippy --all-targets` | No lints in this code. The VST3 export macro in `nih_plug` triggers a future-compatibility warning |
+| `cargo clippy --all-targets` | No lints in this code (`nih_plug`의 VST3 export 매크로에서 future-compatibility 경고 발생) |
 | `pluginval --strictness-level 10`, VST3 | Passes (macOS arm64, 2026-12-27) |
-| Current UI in a DAW | Not checked |
-| Max for Live device with the current UI | Not checked |
+| DAW에서의 현재 UI 동작 | Not checked (미확인) |
+| 현재 UI가 적용된 Max for Live 디바이스 | Not checked (미확인) |
 
-Measurements against other plugins are in
-[docs/validation/2026-11-11-bx-reference/](docs/validation/2026-11-11-bx-reference/README.md).
+타 플러그인과의 비교 계측 결과는 [docs/validation/2026-11-11-bx-reference/](docs/validation/2026-11-11-bx-reference/README.md)에 있습니다.
 
-## Source layout
+## 소스 구조
 
-| Path | Contents |
+| 경로 | 구성 내용 |
 |---|---|
-| `src/dsp.rs` | Encode/decode pair, output stage, crosstalk, loading, console models |
-| `src/hysteresis.rs` | Jiles-Atherton transformer core |
-| `src/lib.rs` | Parameters, audio I/O and processing |
-| `src/link.rs` | Shared Summing and channel count between instances |
-| `src/editor/` | Front panel (egui) and its headless renderer |
-| `max/` | Max for Live device |
-| `tools/` | Measurement, listening-test and rendering scripts |
+| `src/dsp.rs` | 인코드/디코드 쌍, 출력단, 크로스토크, 로딩(loading), 콘솔 모델 |
+| `src/hysteresis.rs` | Jiles-Atherton 트랜스포머 코어 |
+| `src/lib.rs` | 파라미터, 오디오 I/O 및 프로세싱 |
+| `src/link.rs` | 인스턴스 간 Summing 값 및 채널 수 공유 |
+| `src/editor/` | 프런트 패널(egui) 및 헤드리스 렌더러 |
+| `max/` | Max for Live 디바이스 |
+| `tools/` | 계측, 청음 테스트 및 렌더링 스크립트 |
 
-## License
+## 라이선스
 
-This source code is licensed under the ISC License; see [LICENSE](LICENSE) (also declared in
-`Cargo.toml`).
+이 소스 코드는 ISC 라이선스를 따릅니다([LICENSE](LICENSE) 참고, `Cargo.toml`에도 명시).
 
-The VST3 bindings used by `nih_plug` ([vst3-sys](https://github.com/RustAudio/vst3-sys)) are GPLv3, so
-a distributed VST3 build must comply with the GPLv3.
+`nih_plug`가 사용하는 VST3 바인딩([vst3-sys](https://github.com/RustAudio/vst3-sys))은 GPLv3 라이선스이므로, 배포되는 VST3 빌드는 GPLv3를 준수해야 합니다.
 
-The embedded fonts, Barlow Condensed, Inter and JetBrains Mono, are used under the SIL Open Font
-License 1.1. The license texts are in `assets/fonts/`.
+포함된 폰트(Barlow Condensed, Inter, JetBrains Mono)는 SIL Open Font License 1.1을 따르며, 라이선스 전문은 `assets/fonts/`에 있습니다.
 
-Product and company names belong to their owners. They identify the consoles whose published
-specifications guided each model. EON Audio is not affiliated with or endorsed by them.
+본문에 언급된 제품명과 회사명은 각 소유권자의 자산이며, 각 모델 설계에 참고한 공개 스펙의 콘솔을 식별하기 위한 용도로만 사용되었습니다. EON Audio는 해당 기업들과 제휴하거나 보증받지 않았습니다.

@@ -1,4 +1,4 @@
-# Console Sum — manual
+# SUMZERO — manual
 
 An insert-and-forget summing console. Put the plugin on every track, put another instance on the
 mix bus, set both to the same **Summing**, and click **Unit → RND** if you want every instance to
@@ -14,7 +14,7 @@ different unit.
 
 ## Quick start
 
-1. Insert **Console Sum** on every track or group. Leave **Mode** on `Channel`.
+1. Insert **SUMZERO** on every track or group. Leave **Mode** on `Channel`.
 2. Insert another instance on the mix bus. Set **Mode** to `Bus`.
 3. **Summing** is always shared between every instance in the session; the newest change wins.
 4. **Channels** counts the live Channel instances for you (**Auto**). Turn Auto off, or use a
@@ -83,7 +83,7 @@ and the noise colour. Click **RND** on each channel and they stop being carbon c
 other, or click **CAL** to reset to the calibrated unit.
 
 ### Model (Bus mode)
-Which console the bus behaves like: **Neutral** (the original Console Sum), **Neve**, **SSL**, **API**,
+Which console the bus behaves like: **Neutral** (the original SUMZERO), **Neve**, **SSL**, **API**,
 **Harrison** or **Dangerous**. Pick one from the row of keys under the Bus meter. The cubic
 pair is the same in every model, so the channels never need to know; only the bus changes.
 
@@ -135,12 +135,12 @@ With nothing routed, both are completely inert and the buffers the host hands us
 
 ## Max for Live
 
-`max/ConsoleSum.amxd` is a Max for Live audio effect that hosts `console_sum.vst3` inside `vst~`, so
+`max/ConsoleSum.amxd` is a Max for Live audio effect that hosts `SUMZERO.vst3` inside `vst~`, so
 it sounds exactly like the VST3 and links with VST3 instances in the same Live set. Its controls are
 Mode, Model, Summing, Drive, Fader, Output, Channels, Unit and Clean; **EDIT** opens the full plugin
 window. Bleed and Load are not on the device (they need a sidechain).
 
-Install: copy `console_sum.vst3` to `~/Library/Audio/Plug-Ins/VST3/` and `ConsoleSum.amxd` to
+Install: copy `SUMZERO.vst3` to `~/Library/Audio/Plug-Ins/VST3/` and `ConsoleSum.amxd` to
 `User Library/Presets/Audio Effects/Max Audio Effect/`. Rebuild the device with
 `python3 tools/make_amxd.py`. After replacing the VST3, restart Live: a running Live keeps the old
 plugin binary loaded.

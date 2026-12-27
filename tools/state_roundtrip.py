@@ -3,7 +3,7 @@ import sys
 import numpy as np
 import pedalboard
 
-PATH = Path(__file__).resolve().parent.parent / "target/bundled/console_sum.vst3"
+PATH = Path(__file__).resolve().parent.parent / "target/bundled/SUMZERO.vst3"
 SR = 48000
 
 # Every parameter moved off its default. Percent-displayed params take 0-100 numbers here,

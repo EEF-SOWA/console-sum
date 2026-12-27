@@ -12,7 +12,7 @@ from pedalboard.io import AudioFile
 
 SR = 48000
 BLOCK = 512
-OURS = Path(__file__).resolve().parent.parent / "target/bundled/console_sum.vst3"
+OURS = Path(__file__).resolve().parent.parent / "target/bundled/SUMZERO.vst3"
 BX = "/Library/Audio/Plug-Ins/VST3/bx_console {}.vst3"
 AUHOST = OURS.parent.parent / "auhost"  # swiftc -O tools/auhost.swift -o target/auhost
 

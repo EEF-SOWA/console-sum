@@ -1,0 +1,38 @@
+name: release-windows
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to upload to
+        required: false
+        default: v0.1.0
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo run --release -p xtask -- bundle console_sum --release
+      - name: Pack ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = 'dist/SUMZERO-Windows-x64'
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item -Recurse target/bundled/SUMZERO.vst3, target/bundled/SUMZERO.exe $stage
+          Copy-Item LICENSE $stage
+          Copy-Item docs/INSTALL.txt $stage
+          Compress-Archive -Path $stage -DestinationPath SUMZERO-Windows-x64.zip -Force
+      - name: Upload to the release
+        shell: bash
+        run: |
+          gh release view "$TAG" || gh release create "$TAG" --title "$TAG" --generate-notes
+          gh release upload "$TAG" SUMZERO-Windows-x64.zip --clobber

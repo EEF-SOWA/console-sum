@@ -1,6 +1,6 @@
-# Writes max/ConsoleSum.amxd: a Max for Live audio effect that hosts console_sum.vst3 in vst~ and maps
+# Writes max/ConsoleSum.amxd: a Max for Live audio effect that hosts SUMZERO.vst3 in vst~ and maps
 # Live controls onto its parameters. The sound is the VST3's own; the device only forwards values.
-# Run: python3 tools/make_amxd.py   (needs console_sum.vst3 installed where Max scans VST3s)
+# Run: python3 tools/make_amxd.py   (needs SUMZERO.vst3 installed where Max scans VST3s)
 import json
 import struct
 from pathlib import Path
@@ -67,7 +67,7 @@ def build():
     p = Patch()
     plugin = p.box("newobj", [20, 20, 60, 22], "plugin~ 1 2", inlets=2, outlets=2,
                    outlettype=["signal", "signal"])
-    vst = p.box("newobj", [20, 300, 200, 22], "vst~ 2 2 console_sum.vst3 @autosave 1", inlets=2, outlets=8)
+    vst = p.box("newobj", [20, 300, 200, 22], "vst~ 2 2 SUMZERO.vst3 @autosave 1", inlets=2, outlets=8)
     plugout = p.box("newobj", [20, 360, 60, 22], "plugout~ 1 2", inlets=2, outlets=2,
                     outlettype=["signal", "signal"])
     p.line(plugin, vst, 0, 0)
@@ -103,8 +103,8 @@ def build():
         "default_fontsize": 10.0,
         "default_fontname": "Arial Bold",
         "devicewidth": 210.0,
-        "title": "Console Sum",
-        "description": "console_sum.vst3 hosted in vst~, with Live controls.",
+        "title": "SUMZERO",
+        "description": "SUMZERO.vst3 hosted in vst~, with Live controls.",
         "boxes": p.boxes,
         "lines": p.lines,
     }}

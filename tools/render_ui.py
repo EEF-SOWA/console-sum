@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render docs/ui-channel.png and docs/ui-bus.png from the editor code. Needs no window or GPU.
+"""Render docs/sumzero-channel-ui.png and docs/sumzero-bus-ui.png from the editor code. Needs no window or GPU.
 
     python3 tools/render_ui.py            # the two README screenshots
     python3 tools/render_ui.py --all DIR  # those plus the Clean and clip states, into DIR
@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check=True,
     )
     for f in sorted(pathlib.Path(tmp).glob("*.ppm")):
-        if extra or f.stem in ("ui-channel", "ui-bus"):
+        if extra or f.stem in ("sumzero-channel-ui", "sumzero-bus-ui"):
             out = (extra or ROOT / "docs") / f"{f.stem}.png"
             out.write_bytes(png(f.read_bytes()))
             print(out)
