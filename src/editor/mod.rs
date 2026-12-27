@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod render;
 mod theme;
 mod widgets;
 
@@ -5,10 +7,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nih_plug::prelude::{Editor, Enum, Param};
+use nih_plug::prelude::{Editor, Param};
 use nih_plug_egui::{create_egui_editor, egui, resizable_window::ResizableWindow};
 
-use super::{link, publish_summing, ConsoleSumParams, Mode, Model};
+use super::{link, publish_summing, ConsoleSumParams, Mode};
 use widgets::{KnobOptions, KnobSize};
 
 /// How long the clip LED stays lit after the last hit, so a single peak is visible.
@@ -22,7 +24,13 @@ const VU_FALL: f32 = 1.0;
 const NEEDLE_W: f32 = 14.3;
 const NEEDLE_ZETA: f32 = 0.81;
 /// Height of the bottom nameplate strip.
-const PLATE_H: f32 = 34.0;
+const PLATE_H: f32 = 32.0;
+/// Meter heights. The taller Channel meter fills the row the console bank takes on the bus, so the
+/// main knobs stay put when the mode changes.
+const VU_H_BUS: f32 = 116.0;
+const VU_H_CHANNEL: f32 = VU_H_BUS + theme::S2 + theme::HIT;
+/// How far controls fade while Clean takes them out of the signal path. They stay editable.
+const INERT: f32 = 0.45;
 /// Set by the standalone binary before it starts.
 pub static STANDALONE: AtomicBool = AtomicBool::new(false);
 /// Smallest window the corner drag can shrink to (the body scrolls vertically).
@@ -90,53 +98,7 @@ pub fn create(
             let bus_rms = f32::from_bits(bus_rms.load(Ordering::Relaxed));
             let bus = params.mode.value() == Mode::Bus;
             let lit = update_meter(ui_state, clipped, raw_peak, ch_rms, bus_rms, bus, Instant::now());
-            let tex = ui_state
-                .chassis_tex
-                .get_or_insert_with(|| widgets::bake_chassis_texture(ctx));
-
-            let draw = |ui: &mut egui::Ui| {
-                let chassis = ui.max_rect().shrink(8.0);
-                widgets::draw_chassis(ui.painter(), chassis, tex);
-                let plate = egui::Rect::from_min_max(
-                    egui::pos2(chassis.left(), chassis.bottom() - PLATE_H),
-                    chassis.right_bottom(),
-                );
-                widgets::draw_bottom_plate(ui.painter(), plate, plate_tag(&params, bus));
-                let body = egui::Rect::from_min_max(
-                    chassis.left_top() + egui::vec2(12.0, 12.0),
-                    egui::pos2(chassis.right() - 12.0, plate.top() - 8.0),
-                );
-
-                ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
-                        draw_header(ui, setter, &params, bus);
-                        ui.add_space(8.0);
-
-                        let vu = if bus { ui_state.bus_vu } else { ui_state.ch_vu };
-                        widgets::analog_vu_meter(ui, ui_state.needle.0, vu, ui_state.peak_hold, lit, bus);
-                        ui.add_space(8.0);
-
-                        widgets::section_rule(ui, if bus { "MIX BUS" } else { "CHANNEL INPUT" });
-                        ui.add_space(6.0);
-
-                        draw_hero_knobs(ui, setter, &params, bus);
-                        ui.add_space(8.0);
-
-                        if bus {
-                            draw_bus_presets(ui, setter, &params);
-                            ui.add_space(8.0);
-                            draw_bus_utilities(ui, setter, &params);
-                        } else {
-                            draw_channel_guide(ui);
-                        }
-                        // The switch bay sits on the bottom edge of the panel in both modes.
-                        ui.add_space((ui.available_height() - theme::HIT - 4.0).max(8.0));
-
-                        draw_bottom_bay(ui, setter, &params);
-                    });
-                });
-            };
+            let draw = |ui: &mut egui::Ui| draw_panel(ui, setter, &params, ui_state, lit);
             // The baseview standalone window ignores the resize request: a corner drag there
             // moves the mouse and nothing else. Only hosts get the corner.
             if STANDALONE.load(Ordering::Relaxed) {
@@ -150,62 +112,99 @@ pub fn create(
     )
 }
 
-fn draw_header(
+/// The whole front panel, apart from its window, so the tests can draw it without one. Returns how
+/// many pixels of content do not fit and need scrolling.
+fn draw_panel(
     ui: &mut egui::Ui,
     setter: &nih_plug::prelude::ParamSetter,
     params: &ConsoleSumParams,
-    bus: bool,
-) {
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        if bus {
-            draw_model_selector(ui, setter, params);
+    ui_state: &mut EditorState,
+    lit: bool,
+) -> f32 {
+    let bus = params.mode.value() == Mode::Bus;
+    let tex = ui_state.chassis_tex.get_or_insert_with(|| widgets::bake_chassis_texture(ui.ctx()));
+    let chassis = ui.max_rect().shrink(8.0);
+    widgets::draw_chassis(ui.painter(), chassis, tex);
+    let plate = egui::Rect::from_min_max(
+        egui::pos2(chassis.left(), chassis.bottom() - PLATE_H),
+        chassis.right_bottom(),
+    );
+    widgets::draw_bottom_plate(ui.painter(), plate, plate_tag(bus));
+    let body = egui::Rect::from_min_max(
+        chassis.left_top() + egui::vec2(theme::S3, theme::S2),
+        egui::pos2(chassis.right() - theme::S3, plate.top() - theme::S2),
+    );
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+        let area = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(theme::S2, 0.0);
+            draw_header(ui, setter, params);
+            ui.add_space(theme::S2);
+
+            let (vu, vu_h) = if bus { (ui_state.bus_vu, VU_H_BUS) } else { (ui_state.ch_vu, VU_H_CHANNEL) };
+            widgets::analog_vu_meter(ui, vu_h, ui_state.needle.0, vu, ui_state.peak_hold, lit, bus);
+            ui.add_space(theme::S2);
+
+            if bus {
+                inert_when(ui, params.clean.value(), |ui| widgets::model_bank(ui, setter, &params.model));
+                ui.add_space(theme::S2);
+            }
+            draw_hero_knobs(ui, setter, params, bus);
+            ui.add_space(theme::S2);
+
+            if bus {
+                draw_bus_presets(ui, setter, params);
+                ui.add_space(theme::S2);
+                draw_bus_utilities(ui, setter, params);
+            } else {
+                draw_channel_guide(ui);
+            }
+            // The switch bay sits on the bottom edge of the panel in both modes.
+            ui.add_space((ui.available_height() - theme::HIT).max(theme::S2));
+
+            draw_bottom_bay(ui, setter, params);
+        });
+        area.content_size.y - area.inner_rect.height()
+    })
+    .inner
+}
+
+/// Fades controls that Clean takes out of the signal path.
+fn inert_when<R>(ui: &mut egui::Ui, clean: bool, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.scope(|ui| {
+        if clean {
+            ui.multiply_opacity(INERT);
         }
-        if params.clean.value() {
-            ui.label(
-                egui::RichText::new("CLEAN")
-                    .font(theme::font_silk_bold(theme::FS_CAPTION))
-                    .color(theme::LED_GREEN),
-            );
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(12.0);
-            widgets::segmented_mode(ui, setter, &params.mode);
+        body(ui)
+    })
+    .inner
+}
+
+fn draw_header(ui: &mut egui::Ui, setter: &nih_plug::prelude::ParamSetter, params: &ConsoleSumParams) {
+    let row = egui::vec2(ui.available_width(), theme::HIT + 2.0);
+    ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.add_space(theme::S3);
+        widgets::segmented_mode(ui, setter, &params.mode);
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add_space(theme::S3);
+            let (text, on) = link_status(link::SHARED.channels(), params.clean.value());
+            widgets::status_lamp(ui, &text, on);
         });
     });
 }
 
-fn plate_tag(params: &ConsoleSumParams, bus: bool) -> &'static str {
-    if params.clean.value() {
-        "SERIES 500 · CLEAN PAIR"
-    } else if bus {
-        "SERIES 500 · BUS SUMMING"
-    } else {
-        "SERIES 500 · CHANNEL STRIP"
+/// Header status: what this instance is linked to, or that only the cubic pair is running.
+pub(crate) fn link_status(channels: u32, clean: bool) -> (String, bool) {
+    match (clean, channels) {
+        (true, _) => (String::from("CLEAN: PAIR ONLY"), true),
+        (_, 0) => (String::from("NO CHANNELS LINKED"), false),
+        (_, 1) => (String::from("1 CHANNEL LINKED"), true),
+        (_, n) => (format!("{n} CHANNELS LINKED"), true),
     }
 }
 
-/// Console model stepper for the bus: `< NEVE >`. Clicking the name also steps forward.
-fn draw_model_selector(ui: &mut egui::Ui, setter: &nih_plug::prelude::ParamSetter, params: &ConsoleSumParams) {
-    let cur = params.model.value() as i32;
-    let n = Model::variants().len() as i32;
-    let step = |d: i32| params.model.preview_plain(((cur + d).rem_euclid(n)) as f32 / (n - 1) as f32);
-    ui.spacing_mut().item_spacing.x = 2.0;
-    ui.label(egui::RichText::new("MODEL").font(theme::font_silk(theme::FS_LABEL)).color(theme::TEXT_DIM));
-    ui.add_space(4.0);
-    if widgets::chip(ui, "<", false, theme::ACCENT, 28.0).on_hover_text("Previous console model").clicked() {
-        widgets::set(setter, &params.model, step(-1));
-    }
-    let name = Model::variants()[cur as usize].to_uppercase();
-    if widgets::chip(ui, &name, true, theme::ACCENT, 80.0)
-        .on_hover_text("Console model of this bus: harmonics, transformer, noise, crosstalk and bandwidth")
-        .clicked()
-    {
-        widgets::set(setter, &params.model, step(1));
-    }
-    if widgets::chip(ui, ">", false, theme::ACCENT, 28.0).on_hover_text("Next console model").clicked() {
-        widgets::set(setter, &params.model, step(1));
-    }
+fn plate_tag(bus: bool) -> &'static str {
+    if bus { "EON AUDIO · MIX BUS" } else { "EON AUDIO · CHANNEL" }
 }
 
 fn draw_hero_knobs(
@@ -220,31 +219,33 @@ fn draw_hero_knobs(
     let badge = Some((if remote_diff { "SYNC" } else { "LINK" }, theme::LED_GREEN));
 
     let avail = ui.available_width();
-    let gap = 12.0;
-    let cell_w = ((avail - gap) * 0.5).floor();
+    let gap = theme::S3;
+    let (hero_w, side_w) = hero_columns(avail, gap);
 
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         if bus {
-            widgets::rotary_knob(
-                ui,
-                setter,
-                &params.drive,
-                KnobOptions {
-                    label: "DRIVE",
-                    badge: None,
-                    accent: theme::ACCENT,
-                    cap: amount_cap,
-                    size: KnobSize::Hero,
-                    bipolar: false,
-                    unity_norm: None,
-                    enabled: true,
-                    override_norm: None,
-                    override_text: None,
-                },
-                cell_w,
-                |_| {},
-            );
+            inert_when(ui, params.clean.value(), |ui| {
+                widgets::rotary_knob(
+                    ui,
+                    setter,
+                    &params.drive,
+                    KnobOptions {
+                        label: "DRIVE",
+                        badge: None,
+                        accent: theme::ACCENT,
+                        cap: amount_cap,
+                        size: KnobSize::Hero,
+                        bipolar: false,
+                        unity_norm: None,
+                        enabled: true,
+                        override_norm: None,
+                        override_text: None,
+                    },
+                    hero_w,
+                    |_| {},
+                );
+            });
         } else {
             widgets::rotary_knob(
                 ui,
@@ -262,7 +263,7 @@ fn draw_hero_knobs(
                     override_norm: None,
                     override_text: None,
                 },
-                cell_w,
+                hero_w,
                 |_| {},
             );
         }
@@ -276,17 +277,23 @@ fn draw_hero_knobs(
                 badge,
                 accent: theme::LED_GREEN,
                 cap: amount_cap,
-                size: KnobSize::Hero,
+                size: KnobSize::Standard,
                 bipolar: false,
                 unity_norm: None,
                 enabled: true,
                 override_norm: remote_diff.then_some(eff_summing),
                 override_text: remote_diff.then_some(summing_str.as_str()),
             },
-            cell_w,
+            side_w,
             |new_plain| publish_summing(params, link::step_of(new_plain)),
         );
     });
+}
+
+/// Widths of the main knob's column and the Summing column next to it.
+pub(crate) fn hero_columns(avail: f32, gap: f32) -> (f32, f32) {
+    let side = ((avail - gap) * 0.41).floor();
+    (avail - gap - side, side)
 }
 
 /// Subpanel card with the well bevel drawn around its laid-out rect.
@@ -298,16 +305,28 @@ fn subpanel(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
     widgets::draw_well_bevel(ui.painter(), r.response.rect, 4.0);
 }
 
+/// Channel mode's lower card: how many instances are linked, and how to stage the gain.
 fn draw_channel_guide(ui: &mut egui::Ui) {
-    widgets::section_rule(ui, "GAIN STAGING");
-    ui.add_space(6.0);
-    for line in ["INSERT PRE-FADER · KEEP THE DAW FADER AT UNITY", "MIX WITH THE FADER · PEAKS NEAR 0 VU (-18 dBFS)"] {
-        ui.horizontal(|ui| {
-            ui.add_space(2.0);
-            ui.label(egui::RichText::new(line).font(theme::font_silk(theme::FS_LABEL)).color(theme::TEXT_MUTED));
+    // Fills the space down to the switch bay, less the card's own margins and border.
+    let h = (ui.available_height() - theme::HIT - theme::S2 - 2.0 * theme::S1 - 2.0).max(92.0);
+    subpanel(ui, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::S4;
+            widgets::link_count(ui, link::SHARED.channels(), h);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = theme::S2;
+                ui.add_space(theme::S3);
+                for (line, font, color) in [
+                    ("GAIN STAGING", theme::font_silk_bold(theme::FS_LABEL), theme::TEXT),
+                    ("INSERT BEFORE THE DAW FADER", theme::font_silk(theme::FS_LABEL), theme::TEXT_MUTED),
+                    ("KEEP THE DAW FADER AT 0 dB", theme::font_silk(theme::FS_LABEL), theme::TEXT_MUTED),
+                    ("AIM FOR PEAKS NEAR 0 VU", theme::font_silk(theme::FS_LABEL), theme::TEXT_MUTED),
+                ] {
+                    ui.label(egui::RichText::new(line).font(font).color(color));
+                }
+            });
         });
-        ui.add_space(2.0);
-    }
+    });
 }
 
 fn draw_bus_presets(
@@ -315,11 +334,18 @@ fn draw_bus_presets(
     setter: &nih_plug::prelude::ParamSetter,
     params: &ConsoleSumParams,
 ) {
+    let (hero_w, _) = hero_columns(ui.available_width(), theme::S3);
+    let chip_w = ((hero_w - 2.0 * theme::S1) / 3.0).floor();
+    let clean = params.clean.value();
     ui.horizontal(|ui| {
+        if clean {
+            ui.multiply_opacity(INERT);
+        }
+        ui.spacing_mut().item_spacing.x = theme::S1;
         for (label, drive, channels) in [("ZERO", 0.0, 0), ("LIGHT", 0.35, 32), ("HEAVY", 0.55, 24)]
         {
             let on = (params.drive.value() - drive).abs() < 1e-3;
-            if widgets::chip(ui, label, on, theme::ACCENT, 52.0).clicked() {
+            if widgets::chip(ui, label, on, theme::ACCENT, chip_w).clicked() {
                 widgets::set(setter, &params.drive, drive);
                 if channels > 0 {
                     widgets::set(setter, &params.channels, channels);
@@ -346,35 +372,38 @@ fn draw_bus_utilities(
     } else if params.auto_ch.value() {
         Some(("IDLE", theme::TEXT_MUTED))
     } else {
-        None
+        Some(("SET", theme::TEXT_MUTED))
     };
+    let clean = params.clean.value();
 
     subpanel(ui, |ui| {
         let avail = ui.available_width();
-        let gap = 6.0;
+        let gap = theme::S2;
         let util_w = ((avail - 3.0 * gap) / 4.0).floor();
 
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            widgets::led_channel_panel(
-                ui,
-                setter,
-                &params.channels,
-                KnobOptions {
-                    label: "CHANNELS",
-                    badge: ch_badge,
-                    accent: if auto_active { theme::LED_GREEN } else { theme::ACCENT },
-                    cap: aux_cap,
-                    size: KnobSize::Utility,
-                    bipolar: false,
-                    unity_norm: None,
-                    enabled: !auto_active,
-                    override_norm: None,
-                    override_text: None,
-                },
-                if auto_active { live_clamped } else { params.channels.value() },
-                util_w,
-            );
+            inert_when(ui, clean, |ui| {
+                widgets::led_channel_panel(
+                    ui,
+                    setter,
+                    &params.channels,
+                    KnobOptions {
+                        label: "CHANNELS",
+                        badge: ch_badge,
+                        accent: if auto_active { theme::LED_GREEN } else { theme::ACCENT },
+                        cap: aux_cap,
+                        size: KnobSize::Utility,
+                        bipolar: false,
+                        unity_norm: None,
+                        enabled: !auto_active,
+                        override_norm: None,
+                        override_text: None,
+                    },
+                    if auto_active { live_clamped } else { params.channels.value() },
+                    util_w,
+                );
+            });
             ui.add_space(gap);
             widgets::rotary_knob(
                 ui,
@@ -396,45 +425,49 @@ fn draw_bus_utilities(
                 |_| {},
             );
             ui.add_space(gap);
-            widgets::rotary_knob(
-                ui,
-                setter,
-                &params.bleed,
-                KnobOptions {
-                    label: "BLEED",
-                    badge: None,
-                    accent: theme::ACCENT,
-                    cap: aux_cap,
-                    size: KnobSize::Utility,
-                    bipolar: false,
-                    unity_norm: None,
-                    enabled: true,
-                    override_norm: None,
-                    override_text: None,
-                },
-                util_w,
-                |_| {},
-            );
+            inert_when(ui, clean, |ui| {
+                widgets::rotary_knob(
+                    ui,
+                    setter,
+                    &params.bleed,
+                    KnobOptions {
+                        label: "BLEED",
+                        badge: None,
+                        accent: theme::ACCENT,
+                        cap: aux_cap,
+                        size: KnobSize::Utility,
+                        bipolar: false,
+                        unity_norm: None,
+                        enabled: true,
+                        override_norm: None,
+                        override_text: None,
+                    },
+                    util_w,
+                    |_| {},
+                );
+            });
             ui.add_space(gap);
-            widgets::rotary_knob(
-                ui,
-                setter,
-                &params.load_amt,
-                KnobOptions {
-                    label: "LOAD",
-                    badge: None,
-                    accent: theme::ACCENT,
-                    cap: aux_cap,
-                    size: KnobSize::Utility,
-                    bipolar: false,
-                    unity_norm: None,
-                    enabled: true,
-                    override_norm: None,
-                    override_text: None,
-                },
-                util_w,
-                |_| {},
-            );
+            inert_when(ui, clean, |ui| {
+                widgets::rotary_knob(
+                    ui,
+                    setter,
+                    &params.load_amt,
+                    KnobOptions {
+                        label: "LOAD",
+                        badge: None,
+                        accent: theme::ACCENT,
+                        cap: aux_cap,
+                        size: KnobSize::Utility,
+                        bipolar: false,
+                        unity_norm: None,
+                        enabled: true,
+                        override_norm: None,
+                        override_text: None,
+                    },
+                    util_w,
+                    |_| {},
+                );
+            });
         });
     });
 }
@@ -446,14 +479,16 @@ fn draw_bottom_bay(
 ) {
     let seed = params.seed.value();
     ui.horizontal(|ui| {
-        ui.add_space(4.0);
-        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().item_spacing.x = theme::S1;
         widgets::pill_toggle(ui, setter, &params.clean, "CLEAN", theme::LED_GREEN)
             .on_hover_text("Cubic pair only: no transformer, EQ tolerance, crosstalk or noise");
 
         // Which console unit this instance is: a stepper, like a channel-number selector.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(4.0);
+            // Clean skips this unit's tolerances too.
+            if params.clean.value() {
+                ui.multiply_opacity(INERT);
+            }
             if widgets::chip(ui, "RND", false, theme::ACCENT, 44.0)
                 .on_hover_text("Pick a random unit: slightly different EQ, gain, harmonics and noise")
                 .clicked()
@@ -556,6 +591,25 @@ mod tests {
         assert_eq!(effective_summing(0.35, Some(20)), (20.0 / 32.0, true));
         assert_eq!(effective_summing(0.35, Some(11)), (11.0 / 32.0, false));
         assert_eq!(effective_summing(0.35, None), (0.35, false));
+    }
+
+    #[test]
+    fn header_status_names_the_link_and_clean() {
+        assert_eq!(link_status(0, false), (String::from("NO CHANNELS LINKED"), false));
+        assert_eq!(link_status(1, false), (String::from("1 CHANNEL LINKED"), true));
+        assert_eq!(link_status(16, false), (String::from("16 CHANNELS LINKED"), true));
+        // Clean wins: it changes what you hear, the count does not.
+        assert_eq!(link_status(16, true), (String::from("CLEAN: PAIR ONLY"), true));
+    }
+
+    #[test]
+    fn hero_columns_fill_the_row_and_favour_the_main_knob() {
+        for avail in [344.0, 500.0, 801.0] {
+            let (hero, side) = hero_columns(avail, 12.0);
+            assert_eq!(hero + side + 12.0, avail);
+            // 108 px readout plus the badge row's margins.
+            assert!(hero > side * 1.3 && side >= 116.0, "{hero} / {side}");
+        }
     }
 
     #[test]

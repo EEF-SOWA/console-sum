@@ -1,12 +1,12 @@
 use std::f32::consts::TAU;
 
-use nih_plug::prelude::{BoolParam, EnumParam, IntParam, Param, ParamSetter};
+use nih_plug::prelude::{BoolParam, Enum, EnumParam, IntParam, Param, ParamSetter};
 use nih_plug_egui::egui::{
     self, emath, pos2, vec2, Align, Align2, Color32, FontId, Key, Mesh, Painter, Pos2, Rect,
     Response, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui,
 };
 
-use super::super::Mode;
+use super::super::{Mode, Model};
 use super::theme;
 
 // One light from the upper left, shared by every part so the faceplate reads as one lit object.
@@ -40,6 +40,7 @@ pub(crate) fn parse_typed(display: &str, typed: &str) -> Option<f32> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum KnobSize {
     Hero,
+    Standard,
     Utility,
 }
 
@@ -81,6 +82,11 @@ fn rand01(s: &mut u32) -> f32 {
 /// Dot product with the shared light: 1 faces the light, -1 faces away from it.
 fn light_dot(nx: f32, ny: f32) -> f32 {
     nx * LIGHT_X + ny * LIGHT_Y
+}
+
+/// Offset of a shadow thrown `d` px away from the shared light.
+fn cast(d: f32) -> egui::Vec2 {
+    vec2(-LIGHT_X, -LIGHT_Y) * d
 }
 
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -146,9 +152,10 @@ pub fn bake_chassis_texture(ctx: &egui::Context) -> TextureHandle {
     let mut rgba = vec![0u8; w * h * 4];
     let mut seed = 0x0B5E_55ED_u32;
     for y in 0..h {
-        // Light falls from the top, so the upper rows sit a little brighter.
-        let sheen = 3.0 - 6.0 * y as f32 / (h - 1) as f32;
         for x in 0..w {
+            // Brightest at the upper left, where the shared light sits.
+            let across = light_dot(2.0 * x as f32 / w as f32 - 1.0, 2.0 * y as f32 / h as f32 - 1.0);
+            let sheen = 5.0 * across;
             let qx = (x as f32 + 0.5 - w as f32 * 0.5).abs() - (w as f32 * 0.5 - r);
             let qy = (y as f32 + 0.5 - h as f32 * 0.5).abs() - (h as f32 * 0.5 - r);
             let dist = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
@@ -186,7 +193,7 @@ fn draw_screw(painter: &Painter, c: Pos2, angle: f32) {
 pub fn draw_chassis(painter: &Painter, rect: Rect, tex: &TextureHandle) {
     for (i, alpha) in [(3.0_f32, 40u8), (2.0, 60), (1.0, 90)] {
         painter.rect_filled(
-            rect.translate(vec2(-LIGHT_X * i * 1.4, -LIGHT_Y * i * 1.4)),
+            rect.translate(cast(i * 1.4)),
             8.0,
             Color32::from_black_alpha(alpha),
         );
@@ -194,19 +201,14 @@ pub fn draw_chassis(painter: &Painter, rect: Rect, tex: &TextureHandle) {
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     painter.image(tex.id(), rect, uv, Color32::WHITE);
 
-    let rail = Rect::from_min_max(rect.left_top(), pos2(rect.right(), rect.top() + 3.0));
-    painter.rect_filled(
-        rail,
-        egui::CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 },
-        Color32::from_rgb(150, 152, 156),
-    );
+    // Catch-light along the top edge, kept clear of the rounded corners.
     painter.line_segment(
-        [pos2(rect.left(), rect.top() + 3.5), pos2(rect.right(), rect.top() + 3.5)],
-        Stroke::new(1.0_f32, Color32::from_black_alpha(120)),
+        [pos2(rect.left() + 8.0, rect.top() + 1.5), pos2(rect.right() - 8.0, rect.top() + 1.5)],
+        Stroke::new(1.5_f32, Color32::from_rgb(150, 152, 156)),
     );
     for x in [rect.left() + 0.5, rect.right() - 0.5] {
         painter.line_segment(
-            [pos2(x, rect.top() + 4.0), pos2(x, rect.bottom() - 4.0)],
+            [pos2(x, rect.top() + 8.0), pos2(x, rect.bottom() - 8.0)],
             Stroke::new(1.0_f32, Color32::from_black_alpha(150)),
         );
     }
@@ -238,8 +240,8 @@ pub fn draw_bottom_plate(painter: &Painter, rect: Rect, tag: &str) {
         painter,
         pos2(rect.left() + 26.0, mid),
         Align2::LEFT_CENTER,
-        "console_sum",
-        theme::font_silk_bold(theme::FS_LABEL + 3.0),
+        "CONSOLE SUM",
+        theme::font_silk_bold(theme::FS_VALUE),
         theme::TEXT,
     );
     silkscreen_text(
@@ -250,24 +252,6 @@ pub fn draw_bottom_plate(painter: &Painter, rect: Rect, tag: &str) {
         theme::font_silk(theme::FS_CAPTION),
         theme::TEXT_DIM,
     );
-}
-
-/// Section legend with an engraved rule running to the right edge, as between console sections.
-pub fn section_rule(ui: &mut Ui, label: &str) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
-    if ui.is_rect_visible(rect) {
-        let p = ui.painter();
-        let y = rect.center().y;
-        let font = theme::font_silk_bold(theme::FS_CAPTION);
-        let text_w = p.layout_no_wrap(label.to_owned(), font.clone(), theme::TEXT).size().x;
-        silkscreen_text(p, pos2(rect.left() + 2.0, y), Align2::LEFT_CENTER, label, font, theme::TEXT);
-        let x0 = rect.left() + text_w + 10.0;
-        p.line_segment([pos2(x0, y), pos2(rect.right(), y)], Stroke::new(1.0_f32, Color32::from_black_alpha(150)));
-        p.line_segment(
-            [pos2(x0, y + 1.0), pos2(rect.right(), y + 1.0)],
-            Stroke::new(1.0_f32, Color32::from_white_alpha(40)),
-        );
-    }
 }
 
 /// Recessed black window: a readout trough cut into the faceplate.
@@ -334,7 +318,7 @@ fn draw_jewel_led(painter: &Painter, center: Pos2, r: f32, lit: f32, accent: Col
 fn draw_bevel_cap(painter: &Painter, rect: Rect, on: f32, hover: f32) {
     if on < 0.99 {
         let a = (120.0 * (1.0 - on)) as u8;
-        painter.rect_filled(rect.translate(vec2(0.0, 1.5)), 4.0, Color32::from_black_alpha(a));
+        painter.rect_filled(rect.translate(cast(2.0)), 4.0, Color32::from_black_alpha(a));
     }
     let fill = lerp_color(Color32::from_rgb(38, 39, 44), Color32::from_rgb(22, 23, 26), on);
     painter.rect_filled(rect, 4.0, fill);
@@ -342,6 +326,8 @@ fn draw_bevel_cap(painter: &Painter, rect: Rect, on: f32, hover: f32) {
     let edge = [pos2(rect.left() + 3.0, rect.top() + 1.0), pos2(rect.right() - 3.0, rect.top() + 1.0)];
     painter.line_segment(edge, Stroke::new(1.0_f32, Color32::from_white_alpha((38.0 * (1.0 - on)) as u8)));
     painter.line_segment(edge, Stroke::new(1.0_f32, Color32::from_black_alpha((120.0 * on) as u8)));
+    let side = [pos2(rect.left() + 1.0, rect.top() + 3.0), pos2(rect.left() + 1.0, rect.bottom() - 3.0)];
+    painter.line_segment(side, Stroke::new(1.0_f32, Color32::from_white_alpha((20.0 * (1.0 - on)) as u8)));
     let border = lerp_color(theme::CONTROL_BORDER, theme::TEXT_DIM, hover.max(on));
     painter.rect_stroke(rect, 4.0, Stroke::new(1.0_f32, border), StrokeKind::Middle);
 }
@@ -371,7 +357,11 @@ fn button_cell(ui: &mut Ui, w: f32, on: bool) -> (Rect, Response, f32) {
 /// Push button with the minimum hit height. A lit one gets an accent bar along its base.
 pub fn chip(ui: &mut Ui, label: &str, on: bool, accent: Color32, min_w: f32) -> Response {
     let text_w = label.len() as f32 * 6.8 + 18.0;
-    let w = min_w.max(text_w);
+    key(ui, label, on, accent, min_w.max(text_w))
+}
+
+/// Push button of exactly the given width.
+fn key(ui: &mut Ui, label: &str, on: bool, accent: Color32, w: f32) -> Response {
     let (rect, resp, on_t) = button_cell(ui, w, on);
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
@@ -387,12 +377,60 @@ pub fn chip(ui: &mut Ui, label: &str, on: bool, accent: Color32, min_w: f32) -> 
             rect.center(),
             Align2::CENTER_CENTER,
             label,
-            theme::font_silk(theme::FS_LABEL + 0.5),
+            theme::font_silk(theme::FS_LABEL),
             lerp_color(theme::TEXT_DIM, theme::TEXT, on_t),
         );
     }
     focus_ring(ui, &resp);
     resp
+}
+
+/// Key widths for a bank that fills `avail`: each key gets its legend plus an equal share of the rest.
+fn bank_widths(legends: &[f32], avail: f32, gap: f32) -> Vec<f32> {
+    let n = legends.len() as f32;
+    let pad = (avail - gap * (n - 1.0) - legends.iter().sum::<f32>()) / n;
+    legends.iter().map(|w| w + pad).collect()
+}
+
+/// Every console model as its own key, so the choice is visible and one click away.
+pub fn model_bank(ui: &mut Ui, setter: &ParamSetter, param: &EnumParam<Model>) {
+    const HINTS: [&str; 6] = [
+        "The original Console Sum voicing",
+        "Transformer core: low end first, gentle Drive",
+        "Very clean until pushed, then breaks up hard",
+        "Core into a transformer, bass bleeds between L and R",
+        "Mild core, low crosstalk",
+        "Almost no core, flat to 50 kHz, lowest crosstalk",
+    ];
+    let names: Vec<String> = Model::variants().iter().map(|n| n.to_uppercase()).collect();
+    let font = theme::font_silk(theme::FS_LABEL);
+    let legends: Vec<f32> = names
+        .iter()
+        .map(|n| ui.painter().layout_no_wrap(n.clone(), font.clone(), theme::TEXT).size().x)
+        .collect();
+    let widths = bank_widths(&legends, ui.available_width(), theme::S1);
+    let cur = param.value().to_index();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::S1;
+        for (i, name) in names.iter().enumerate() {
+            let hit = key(ui, name, i == cur, theme::ACCENT, widths[i]).on_hover_text(HINTS[i]).clicked();
+            if hit && i != cur {
+                set(setter, param, Model::from_index(i));
+            }
+        }
+    });
+}
+
+/// Jewel lamp with its legend, for a state that is shown but not clicked.
+pub fn status_lamp(ui: &mut Ui, text: &str, on: bool) {
+    let font = theme::font_silk(theme::FS_LABEL);
+    let text_w = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), theme::TEXT).size().x;
+    let (rect, resp) = ui.allocate_exact_size(vec2(text_w + 18.0, theme::HIT), Sense::hover());
+    let lit = fade(ui, resp.id.with("lit"), on, 0.15);
+    let p = ui.painter();
+    draw_jewel_led(p, pos2(rect.left() + 6.0, rect.center().y), 3.0, lit, theme::LED_GREEN);
+    let ink = if on { theme::TEXT } else { theme::TEXT_MUTED };
+    silkscreen_text(p, pos2(rect.left() + 16.0, rect.center().y), Align2::LEFT_CENTER, text, font, ink);
 }
 
 /// Toggle button with an illuminated jewel lamp, as on the bx_console switch banks.
@@ -409,7 +447,7 @@ pub fn hardware_switch(ui: &mut Ui, label: &str, on: bool, accent: Color32, min_
             pos2(led.x + 9.0, rect.center().y),
             Align2::LEFT_CENTER,
             label,
-            theme::font_silk(theme::FS_LABEL + 0.5),
+            theme::font_silk(theme::FS_LABEL),
             lerp_color(theme::TEXT_DIM, theme::TEXT, on_t),
         );
     }
@@ -424,14 +462,15 @@ pub fn segmented_mode(ui: &mut Ui, setter: &ParamSetter, param: &EnumParam<Mode>
         .fill(theme::TRACK_BG)
         .stroke(Stroke::new(1.0_f32, theme::CONTROL_BORDER))
         .corner_radius(5)
-        .inner_margin(2)
+        .inner_margin(egui::Margin::symmetric(2, 0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 // Parent header uses right-to-left layout, so Bus goes first to sit on the right.
                 for (m, label) in [(Mode::Bus, "BUS"), (Mode::Channel, "CHANNEL")] {
                     let active = cur == m;
-                    let (rect, resp) = ui.allocate_exact_size(vec2(62.0, theme::HIT - 4.0), Sense::click());
+                    let (rect, resp) = ui.allocate_exact_size(vec2(62.0, theme::HIT), Sense::click());
+                    let key_rect = rect.shrink2(vec2(0.0, 2.0));
                     if ui.is_rect_visible(rect) {
                         let act = fade(ui, resp.id.with("act"), active, 0.14);
                         let hover = fade(ui, resp.id.with("hover"), resp.hovered() && !active, 0.1);
@@ -439,25 +478,25 @@ pub fn segmented_mode(ui: &mut Ui, setter: &ParamSetter, param: &EnumParam<Mode>
                         let key = Color32::from_rgb(238, 230, 208);
                         let ink = Color32::from_rgb(16, 17, 19);
                         if hover > 0.01 {
-                            p.rect_filled(rect, 4.0, Color32::from_white_alpha((12.0 * hover) as u8));
+                            p.rect_filled(key_rect, 4.0, Color32::from_white_alpha((12.0 * hover) as u8));
                         }
                         if act > 0.01 {
-                            p.rect_filled(rect, 4.0, key.gamma_multiply(act));
+                            p.rect_filled(key_rect, 4.0, key.gamma_multiply(act));
                         }
                         let font = if act > 0.5 {
-                            theme::font_silk_bold(theme::FS_LABEL + 0.5)
+                            theme::font_silk_bold(theme::FS_LABEL)
                         } else {
-                            theme::font_silk(theme::FS_LABEL + 0.5)
+                            theme::font_silk(theme::FS_LABEL)
                         };
                         // The engraved shadow only belongs to the printed (unlit) legend.
                         p.text(
-                            rect.center() + vec2(0.7, 0.9),
+                            key_rect.center() + vec2(0.7, 0.9),
                             Align2::CENTER_CENTER,
                             label,
                             font.clone(),
                             Color32::from_black_alpha((170.0 * (1.0 - act)) as u8),
                         );
-                        p.text(rect.center(), Align2::CENTER_CENTER, label, font, lerp_color(theme::TEXT_DIM, ink, act));
+                        p.text(key_rect.center(), Align2::CENTER_CENTER, label, font, lerp_color(theme::TEXT_DIM, ink, act));
                     }
                     focus_ring(ui, &resp);
                     if resp.clicked() && !active {
@@ -481,6 +520,30 @@ pub fn pill_toggle(
         set(setter, param, !on);
     }
     resp
+}
+
+/// Lit number over a small caption inside a dark window.
+fn paint_lamp(p: &Painter, well: Rect, number: &str, lamp: Color32, caption: &str, ink: Color32) {
+    let c = well.center() + vec2(0.0, -5.0);
+    fill_radial_bloom(p, c, 26.0, lamp.gamma_multiply(0.16), Color32::TRANSPARENT);
+    p.text(c, Align2::CENTER_CENTER, number, FontId::monospace(theme::FS_LAMP), lamp);
+    p.text(
+        pos2(well.center().x, well.bottom() - 10.0),
+        Align2::CENTER_CENTER,
+        caption,
+        theme::font_silk(theme::FS_CAPTION),
+        ink,
+    );
+}
+
+/// Read-only count of the live Channel instances in this host.
+pub fn link_count(ui: &mut Ui, channels: u32, height: f32) {
+    let (cell, resp) = ui.allocate_exact_size(vec2(76.0, height), Sense::hover());
+    let well = cell.shrink2(vec2(2.0, theme::S1));
+    draw_milled_well(ui.painter(), well, 3.0);
+    let lamp = if channels > 0 { theme::LED_GREEN } else { theme::TEXT_MUTED };
+    paint_lamp(ui.painter(), well, &channels.to_string(), lamp, "LINKED", theme::TEXT_MUTED);
+    resp.on_hover_text("Live Channel instances in this session. They all share one Summing value.");
 }
 
 /// Channel count as a lit numeric display in a dark window. Drag to set, double-click to type.
@@ -532,12 +595,8 @@ pub fn led_channel_panel(
     }
     if ui.is_rect_visible(cell) {
         let p = ui.painter();
-        let font = theme::font_silk(theme::FS_CAPTION + 0.5);
-        silkscreen_text(p, pos2(cell.left() + 2.0, cell.top() + 7.0), Align2::LEFT_CENTER, opts.label, font, theme::TEXT);
-        if let Some((text, color)) = opts.badge {
-            let font = theme::font_silk_bold(theme::FS_CAPTION);
-            silkscreen_text(p, pos2(cell.right() - 2.0, cell.top() + 7.0), Align2::RIGHT_CENTER, text, font, color);
-        }
+        let font = theme::font_silk(theme::FS_CAPTION);
+        silkscreen_text(p, pos2(cell.center().x, cell.top() + 7.0), Align2::CENTER_CENTER, opts.label, font, theme::TEXT);
         draw_milled_well(p, well, 3.0);
         if let Some(mut st) = ui.data(|d| d.get_temp::<EditState>(edit_id)) {
             let te = egui::TextEdit::singleline(&mut st.text)
@@ -564,16 +623,8 @@ pub fn led_channel_panel(
                 ui.data_mut(|d| d.insert_temp(edit_id, st));
             }
         } else {
-            let c = well.center() + vec2(0.0, -5.0);
-            fill_radial_bloom(p, c, 26.0, opts.accent.gamma_multiply(0.16), Color32::TRANSPARENT);
-            p.text(c, Align2::CENTER_CENTER, shown.to_string(), FontId::monospace(30.0), opts.accent);
-            p.text(
-                pos2(well.center().x, well.bottom() - 10.0),
-                Align2::CENTER_CENTER,
-                "TRACKS",
-                theme::font_silk(theme::FS_CAPTION),
-                theme::TEXT_MUTED,
-            );
+            let (caption, ink) = opts.badge.unwrap_or(("TRACKS", theme::TEXT_MUTED));
+            paint_lamp(p, well, &shown.to_string(), opts.accent, caption, ink);
         }
     }
     focus_ring(ui, &resp);
@@ -693,15 +744,16 @@ pub fn rotary_knob<P: Param<Plain = f32>>(
     };
 
     let hero = opts.size == KnobSize::Hero;
-    let (total_h, dial_d, ring_in, ring_out, cap_r) = if hero {
-        (156.0_f32, 108.0_f32, 33.0_f32, 39.0_f32, 27.0_f32)
-    } else {
-        (92.0_f32, 52.0_f32, 17.0_f32, 23.0_f32, 13.5_f32)
+    let utility = opts.size == KnobSize::Utility;
+    let (total_h, dial_d, ring_in, ring_out, cap_r) = match opts.size {
+        KnobSize::Hero => (156.0_f32, 108.0_f32, 40.0_f32, 46.0_f32, 34.0_f32),
+        KnobSize::Standard => (156.0, 108.0, 33.0, 39.0, 27.0),
+        KnobSize::Utility => (92.0, 52.0, 17.0, 23.0, 13.5),
     };
-    let (label_fs, val_fs, pill_w, pill_h) = if hero {
-        (theme::FS_LABEL + 1.0, theme::FS_VALUE - 1.0, 108.0_f32, 26.0_f32)
-    } else {
-        (theme::FS_CAPTION + 0.5, theme::FS_CAPTION, 72.0_f32, 22.0_f32)
+    let (label_font, val_fs, pill_w, pill_h) = match opts.size {
+        KnobSize::Hero => (theme::font_silk_bold(theme::FS_VALUE), theme::FS_VALUE, 108.0_f32, 26.0_f32),
+        KnobSize::Standard => (theme::font_silk(theme::FS_LABEL), theme::FS_VALUE, 108.0, 26.0),
+        KnobSize::Utility => (theme::font_silk(theme::FS_CAPTION), theme::FS_CAPTION, 72.0, 22.0),
     };
 
     let (cell, _) = ui.allocate_exact_size(vec2(cell_w, total_h), Sense::hover());
@@ -736,7 +788,7 @@ pub fn rotary_knob<P: Param<Plain = f32>>(
                 pos2(cell.left() + 4.0, cell.top() + 7.0),
                 Align2::LEFT_CENTER,
                 opts.label,
-                theme::font_silk(label_fs),
+                label_font,
                 label_color,
             );
             silkscreen_text(
@@ -753,7 +805,7 @@ pub fn rotary_knob<P: Param<Plain = f32>>(
                 pos2(cell.center().x, cell.top() + 7.0),
                 Align2::CENTER_CENTER,
                 opts.label,
-                theme::font_silk(label_fs),
+                label_font,
                 label_color,
             );
         }
@@ -778,10 +830,10 @@ pub fn rotary_knob<P: Param<Plain = f32>>(
             let col = lerp_color(theme::SCALE_DIM, lit_col, amount);
             p.line_segment(
                 [center + d * ring_in, center + d * outer],
-                Stroke::new(if hero { 2.0_f32 } else { 1.6_f32 }, col),
+                Stroke::new(if utility { 1.6_f32 } else { 2.0_f32 }, col),
             );
         }
-        if hero {
+        if !utility {
             // Printed scale legends: the real range for a level control, 0 to 10 for an amount.
             let ends = |n: f32| format!("{:+.0}", param.preview_plain(n));
             let marks: Vec<(f32, String)> = match opts.unity_norm {
@@ -807,7 +859,7 @@ pub fn rotary_knob<P: Param<Plain = f32>>(
             );
         }
 
-        paint_contact_shadow(p, center, cap_r + 1.0, if hero { 4.0 } else { 2.5 });
+        paint_contact_shadow(p, center, cap_r + 1.0, if hero { 5.0 } else if utility { 2.5 } else { 4.0 });
 
         // Black plastic cap: a radial dome lit from the upper left, dark at the rim.
         let segs = 72;
@@ -870,11 +922,11 @@ pub fn rotary_knob<P: Param<Plain = f32>>(
         // Recessed slot under the pointer, then the printed line on top.
         p.line_segment(
             [center + dir * (cap_r * 0.26), center + dir * (cap_r * 0.90)],
-            Stroke::new(if hero { 3.4_f32 } else { 2.6_f32 }, Color32::from_black_alpha(110)),
+            Stroke::new(if utility { 2.6_f32 } else { 3.4_f32 }, Color32::from_black_alpha(110)),
         );
         p.line_segment(
             [center + dir * (cap_r * 0.30), center + dir * (cap_r * 0.86)],
-            Stroke::new(if hero { 2.4_f32 } else { 1.8_f32 }, ptr),
+            Stroke::new(if hero { 3.0_f32 } else if utility { 1.8_f32 } else { 2.4_f32 }, ptr),
         );
 
         let pill = Rect::from_center_size(
@@ -970,14 +1022,28 @@ pub fn headroom_readout(peak_ratio: f32, clip_lit: bool) -> (f32, String) {
     (fill, format!("{db:+.1} dB"))
 }
 
+/// Half of the needle's sweep, in degrees.
+const VU_SWEEP: f32 = 46.0;
+
+/// Scale radius and how far the pivot sits below the window, for a window of this size: as large
+/// as fits with the numerals inside the glass and both arc ends clear of the cover strip.
+fn vu_geometry(w: f32, h: f32) -> (f32, f32) {
+    let (sin, cos) = VU_SWEEP.to_radians().sin_cos();
+    // Numerals reach 21 px past the arc at the top; the arc ends stay 18 px above the bottom.
+    let by_height = (h - 39.0) / (1.0 - cos);
+    let by_width = (w * 0.5 - 14.0) / sin - 13.0;
+    let r = by_height.min(by_width);
+    (r, r + 21.0 - h)
+}
+
 /// Backlit cream VU face with a black printed scale, red from 0 VU, and a black needle.
-pub fn analog_vu_meter(ui: &mut Ui, needle: f32, rms: f32, peak_ratio: f32, clip_lit: bool, bus_mode: bool) {
-    let (bezel, _) = ui.allocate_exact_size(vec2(ui.available_width(), 126.0), Sense::hover());
+pub fn analog_vu_meter(ui: &mut Ui, height: f32, needle: f32, rms: f32, peak_ratio: f32, clip_lit: bool, bus_mode: bool) {
+    let (bezel, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     if !ui.is_rect_visible(bezel) {
         return;
     }
     let p = ui.painter();
-    p.rect_filled(bezel.translate(vec2(1.5, 2.0)), 6.0, Color32::from_black_alpha(120));
+    p.rect_filled(bezel.translate(cast(2.6)), 6.0, Color32::from_black_alpha(120));
     p.rect_filled(bezel, 6.0, Color32::from_rgb(18, 19, 21));
     p.rect_stroke(bezel, 6.0, Stroke::new(1.0_f32, Color32::from_rgb(96, 99, 106)), StrokeKind::Middle);
 
@@ -985,7 +1051,7 @@ pub fn analog_vu_meter(ui: &mut Ui, needle: f32, rms: f32, peak_ratio: f32, clip
         pos2(bezel.left() + 6.0, bezel.top() + 6.0),
         pos2(bezel.right() - 6.0, bezel.bottom() - 28.0),
     );
-    p.rect_filled(win, 3.0, theme::VU_FACE);
+    p.rect_filled(win, 0.0, theme::VU_FACE);
 
     // Soft backlight: a lamp glow near the top of the window fading toward the edges.
     let lamp = pos2(win.center().x, win.top() + win.height() * 0.3);
@@ -1001,12 +1067,18 @@ pub fn analog_vu_meter(ui: &mut Ui, needle: f32, rms: f32, peak_ratio: f32, clip
     ];
     let ring: Vec<(Pos2, Color32)> = rim.iter().map(|&pt| (pt, theme::VU_VIGNETTE)).collect();
     fill_fan(p, lamp, theme::VU_LAMP, &ring);
-    p.rect_stroke(win, 3.0, Stroke::new(1.0_f32, theme::VU_FACE_EDGE), StrokeKind::Inside);
+    p.rect_stroke(win, 0.0, Stroke::new(1.0_f32, theme::VU_FACE_EDGE), StrokeKind::Inside);
+    // The bezel stands proud of the glass, so its lit sides throw a short shadow onto it.
+    for (i, alpha) in [(1.5_f32, 60u8), (2.5, 32), (3.5, 14)] {
+        let shade = Stroke::new(1.0_f32, Color32::from_black_alpha(alpha));
+        p.line_segment([pos2(win.left() + 1.0, win.top() + i), pos2(win.right() - 1.0, win.top() + i)], shade);
+        p.line_segment([pos2(win.left() + i, win.top() + 1.0), pos2(win.left() + i, win.bottom())], shade);
+    }
 
     // The pivot sits below the face, hidden behind the cover strip, as on a real VU movement.
-    let pivot = pos2(win.center().x, win.bottom() + 40.0);
-    let arc_r = 102.0_f32;
-    let sweep_ang = |t: f32| (-48.0_f32 + 96.0 * t).to_radians();
+    let (arc_r, drop) = vu_geometry(win.width(), win.height());
+    let pivot = pos2(win.center().x, win.bottom() + drop);
+    let sweep_ang = |t: f32| (VU_SWEEP * (2.0 * t - 1.0)).to_radians();
     let arc_pt = |t: f32, r: f32| {
         let a = sweep_ang(t);
         pivot + vec2(a.sin(), -a.cos()) * r
@@ -1032,10 +1104,10 @@ pub fn analog_vu_meter(ui: &mut Ui, needle: f32, rms: f32, peak_ratio: f32, clip
         p.text(arc_pt(t, arc_r + 13.0), Align2::CENTER_CENTER, label, theme::font_silk_bold(theme::FS_CAPTION), col);
     }
     p.text(
-        pos2(win.right() - 12.0, win.bottom() - 22.0),
-        Align2::RIGHT_CENTER,
+        pos2(win.center().x, win.bottom() - 28.0),
+        Align2::CENTER_CENTER,
         "VU",
-        theme::font_silk_bold(theme::FS_LABEL + 1.5),
+        theme::font_silk_bold(theme::FS_VALUE),
         theme::VU_INK,
     );
 
@@ -1045,13 +1117,13 @@ pub fn analog_vu_meter(ui: &mut Ui, needle: f32, rms: f32, peak_ratio: f32, clip
     let tip = arc_pt(needle_t, arc_r + 3.0);
     let cp = p.with_clip_rect(win);
     cp.line_segment(
-        [pivot + vec2(1.5, 2.0), tip + vec2(1.5, 2.0)],
+        [pivot + cast(2.6), tip + cast(2.6)],
         Stroke::new(2.0_f32, Color32::from_black_alpha(90)),
     );
     cp.line_segment([pivot, tip], Stroke::new(1.6_f32, theme::VU_INK));
     // Black cover strip over the movement, so the needle rises out of it instead of a floating hub.
     let cover = Rect::from_min_max(pos2(win.left(), win.bottom() - 11.0), win.right_bottom());
-    cp.rect_filled(cover, egui::CornerRadius { nw: 0, ne: 0, sw: 3, se: 3 }, Color32::from_rgb(20, 20, 22));
+    cp.rect_filled(cover, 0.0, Color32::from_rgb(20, 20, 22));
     cp.line_segment(
         [cover.left_top(), cover.right_top()],
         Stroke::new(1.0_f32, Color32::from_white_alpha(30)),
@@ -1066,8 +1138,10 @@ pub fn analog_vu_meter(ui: &mut Ui, needle: f32, rms: f32, peak_ratio: f32, clip
         theme::font_silk(theme::FS_CAPTION),
         theme::TEXT_MUTED,
     );
+    // On the bus the reading moves left to make room for the headroom bar.
+    let reading_x = if bus_mode { win.left() + 132.0 } else { win.center().x };
     p.text(
-        pos2(win.center().x + 12.0, bar_y),
+        pos2(reading_x, bar_y),
         Align2::CENTER_CENTER,
         vu_text(rms),
         FontId::monospace(theme::FS_LABEL),
@@ -1078,7 +1152,13 @@ pub fn analog_vu_meter(ui: &mut Ui, needle: f32, rms: f32, peak_ratio: f32, clip
         let ctx = ui.ctx();
         let hf = ctx.animate_value_with_time(egui::Id::new("headroom_fill"), hf, glide(0.08));
         let clip_led = ctx.animate_bool_with_time(egui::Id::new("clip_led"), clip_lit, glide(0.15));
-        let hr = Rect::from_min_size(pos2(win.right() - 116.0, bar_y - 4.0), vec2(52.0, 8.0));
+        let font = FontId::monospace(theme::FS_CAPTION);
+        // Room for the widest reading, so the bar never runs under it.
+        let widest = p.layout_no_wrap(String::from("-88.8 dB"), font, theme::TEXT).size().x;
+        let hr = Rect::from_min_max(
+            pos2(win.left() + 172.0, bar_y - 4.0),
+            pos2(win.right() - 18.0 - widest - theme::S2, bar_y + 4.0),
+        );
         p.rect_filled(hr, 2.0, theme::TRACK_BG);
         if hf > 0.0 {
             let mut f = hr;
@@ -1123,6 +1203,30 @@ mod tests {
         assert_eq!(segment_cover(0.8, 0.7, true), 1.0);
         assert_eq!(segment_cover(0.8, 0.3, true), 0.0);
         assert_eq!(segment_cover(0.2, 0.3, true), 1.0);
+    }
+
+    #[test]
+    fn vu_scale_stays_inside_the_glass() {
+        // The Bus and Channel meters at the default width, then a window dragged wide.
+        for (w, h) in [(332.0, 82.0), (332.0, 122.0), (900.0, 82.0)] {
+            let (r, drop) = vu_geometry(w, h);
+            let (sin, cos) = VU_SWEEP.to_radians().sin_cos();
+            let numerals = r + 13.0;
+            assert!(numerals + 6.0 - drop <= h, "{w}x{h}: numerals leave the top");
+            assert!(numerals * sin + 8.0 <= w * 0.5, "{w}x{h}: numerals leave the sides");
+            assert!(r * cos - drop >= 11.0, "{w}x{h}: arc ends hide behind the cover strip");
+            assert!(drop > 0.0, "{w}x{h}: the pivot shows");
+        }
+    }
+
+    #[test]
+    fn bank_keys_fill_the_row_and_keep_their_legends() {
+        let legends = [46.0, 28.0, 20.0, 19.0, 53.0, 64.0];
+        let w = bank_widths(&legends, 344.0, 4.0);
+        assert!((w.iter().sum::<f32>() + 5.0 * 4.0 - 344.0).abs() < 1e-3);
+        for (w, legend) in w.iter().zip(legends) {
+            assert!(*w >= legend + 8.0 && *w >= theme::HIT, "{w} for a {legend} px legend");
+        }
     }
 
     #[test]

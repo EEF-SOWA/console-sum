@@ -40,10 +40,18 @@ pub const TEXT_DIM: Color32 = Color32::from_rgb(226, 229, 232);
 /// Secondary text: at least 4.5:1 against PANEL_BG (the lightest surface).
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(212, 216, 221);
 
-/// Type scale. Nothing smaller than FS_CAPTION for interactive labels/values.
+/// Spacing scale. Gaps, margins and insets use only these steps.
+pub const S1: f32 = 4.0;
+pub const S2: f32 = 8.0;
+pub const S3: f32 = 12.0;
+pub const S4: f32 = 16.0;
+
+/// Type scale, four sizes in all. Nothing smaller than FS_CAPTION for labels and values.
 pub const FS_CAPTION: f32 = 12.0;
 pub const FS_LABEL: f32 = 13.0;
 pub const FS_VALUE: f32 = 16.0;
+/// The lit channel count.
+pub const FS_LAMP: f32 = 30.0;
 
 /// Knob cap tops per model, coded by function: (level, amount, aux).
 /// Neve and SSL follow their desks (Neve red/blue, SSL Bus+ black and orange, API blue anodised,
@@ -114,14 +122,14 @@ pub fn apply(ctx: &egui::Context) {
     style.visuals = v;
     style.text_styles = [
         (TextStyle::Small, font_silk(FS_CAPTION)),
-        (TextStyle::Body, font_silk(FS_LABEL + 1.0)),
-        (TextStyle::Button, font_silk(FS_LABEL + 0.5)),
+        (TextStyle::Body, font_silk(FS_LABEL)),
+        (TextStyle::Button, font_silk(FS_LABEL)),
         (TextStyle::Monospace, FontId::monospace(FS_LABEL)),
         (TextStyle::Heading, font_silk_bold(FS_VALUE)),
     ]
     .into();
-    style.spacing.item_spacing = egui::vec2(8.0, 4.0);
-    style.spacing.button_padding = egui::vec2(8.0, 4.0);
+    style.spacing.item_spacing = egui::vec2(S2, S1);
+    style.spacing.button_padding = egui::vec2(S2, S1);
     ctx.set_style(style);
 }
 
@@ -129,8 +137,8 @@ pub fn subpanel_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(SUBPANEL_BG)
         .stroke(Stroke::new(1.0_f32, PANEL_BORDER))
-        .corner_radius(CornerRadius::same(3))
-        .inner_margin(Margin::symmetric(10, 8))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::symmetric(S2 as i8, S1 as i8))
 }
 
 #[cfg(test)]

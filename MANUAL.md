@@ -1,7 +1,8 @@
 # Console Sum — manual
 
 An insert-and-forget summing console. Put the plugin on every track, put another instance on the
-mix bus, set both to the same **Summing**, and turn **Random** until the mix settles.
+mix bus, set both to the same **Summing**, and click **Unit → RND** if you want every instance to
+carry slightly different component tolerances.
 
 The core is a channel encoder and a bus decoder that are an exact mathematical pair (the idea
 Airwindows' PurestConsole uses, with a cubic pair instead of sin/asin). What this adds: **the
@@ -18,7 +19,8 @@ different unit.
 3. **Summing** is always shared between every instance in the session; the newest change wins.
 4. **Channels** counts the live Channel instances for you (**Auto**). Turn Auto off, or use a
    sub-bus, and set it by hand to roughly how many tracks feed that bus.
-5. Push **Random** once per track if you want every channel to sit slightly differently.
+5. Click **Unit → RND** once per track if you want every channel to sit slightly differently
+   (**CAL** returns to the calibrated reference unit).
 
 That is the whole workflow. Everything else has a default that does nothing.
 
@@ -73,15 +75,16 @@ things on the bus: the summing amplifier's bandwidth, the drive that many channe
 core, and the noise floor those channels would contribute. It is a character control. Set it to
 what your session actually looks like.
 
-### Random
-Rerolls this instance's console unit: ±0.2 dB around 8 kHz, ±0.15 dB around 60–100 Hz, ±0.1 dB of
-gain, the core's asymmetry (which is what gives even harmonics), the flux integrator corner, the
-crosstalk delay, the noise colour. Press it
-on each channel and they stop being carbon copies of each other.
+### Unit (`<`, `CAL`, `>`, `RND`)
+Steps through or rerolls this instance's console unit tolerances (shown as **Random** in host
+automation): ±0.2 dB around 8 kHz, ±0.15 dB around 60–100 Hz, ±0.1 dB of gain, the core's
+asymmetry (which is what gives even harmonics), the flux integrator corner, the crosstalk delay,
+and the noise colour. Click **RND** on each channel and they stop being carbon copies of each
+other, or click **CAL** to reset to the calibrated unit.
 
 ### Model (Bus mode)
 Which console the bus behaves like: **Neutral** (the original Console Sum), **Neve**, **SSL**, **API**,
-**Harrison** or **Dangerous**. Step through them with `<` `>` at the top of a Bus instance. The cubic
+**Harrison** or **Dangerous**. Pick one from the row of keys under the Bus meter. The cubic
 pair is the same in every model, so the channels never need to know; only the bus changes.
 
 | Model | THD, 1 kHz -2 dBFS, Drive 30 % | Pushed: 100 Hz -2 dBFS, Drive 100 % | What changes |
@@ -114,7 +117,7 @@ you.
 Switches off everything except the cubic pair: tolerance EQ, crosstalk, transformer, bandwidth,
 the bus top-end shelf and noise. A channel and a bus instance both on Clean
 null to the last bit for one track, so you can check the claim yourself. It also silences the
-noise floor for stem bounces.
+noise floor for stem bounces. While Clean is on, the panel fades every control it bypasses.
 
 ### Bleed / Load (Advanced, need a sidechain)
 Route another bus into the plugin's sidechain input and these two use it instead of guessing.
@@ -150,9 +153,10 @@ plugin binary loaded.
 - At high Summing the bus input leaves the exact decode above about −3.7 dBFS peak at 100 % (more
   headroom at lower settings). Past that point it limits softly instead of splattering. A hot
   32-track sum can reach it; pull the channel levels down, not the bus.
-- On a Bus instance the **Clip** LED lights when the input reaches that clamp. Drive, Channels,
-  Bleed, Load and the Zero / Light / Heavy buttons only show in Bus mode; Channel mode shows
-  Fader instead of Output, with a VU meter calibrated to 0 VU = -18 dBFS.
+- Both modes show a VU meter calibrated to 0 VU = −18 dBFS. On a Bus instance the **Clip** LED
+  lights when the input reaches that clamp, and **Model**, **Drive**, **Zero / Light / Heavy**,
+  **Auto CH**, **Channels**, **Output**, **Bleed** and **Load** are shown; Channel mode shows
+  **Fader** instead of **Output**.
 - The Zero / Light / Heavy buttons set Drive (0 / 35 / 55 %) and, for Light and Heavy only,
   Channels (32 / 24). Zero leaves Channels alone. Summing never changes behind your back.
 - The VU needle moves like a real movement: about 300 ms to reach a step, with a small overshoot.
@@ -161,14 +165,14 @@ plugin binary loaded.
 
 ## What it is not
 
-- Not a tape/console "colour" plugin. There is no EQ curve to pick and no drive preset that makes
-  it sound like a specific desk.
+- Not a circuit-level SPICE or schematic recreation of a specific hardware desk. The six console
+  models are calibrated from published specifications rather than measured hardware units.
 - Not a latency-adding oversampler. The cubic pair runs at 2× on both ends through zero-latency
   polyphase halfband IIR filters, and the bus solves the channel's filtered curve exactly, so one
   track still cancels. The transformer core runs at 4× (2× at 88.2 and 96 kHz, 1× from 176.4 kHz),
   so it sees the same rate in every session, and only what the core changes goes through the
   filters: the dry signal keeps its phase. One limit is left: past the knee the bus soft-clips at
-  the session rate, so overs alias (about −59 dB for a 3 kHz tone at +5 dBFS, Summing 100 %).
+  the session rate, so overs alias (about −60 dB for a 3.1 kHz tone at +5 dBFS, Summing 100 %).
 - Not a compressor. **Load** moves distortion and bandwidth, not level.
 
 ---
@@ -177,7 +181,7 @@ plugin binary loaded.
 
 | Property | Value |
 |---|---|
-| Curve pair null (encode → decode) | −178 dBFS |
+| Curve pair null (encode → decode), full-scale noise | −141 dBFS peak |
 | One track through the plugin, Clean | < 10⁻⁶ (−120 dB) |
 | THD at defaults, 50 Hz / 1 kHz @ −18 dBFS | −57 / −76 dB |
 | H2 over H3 at 1 kHz, Drive 30 %, −20 to −3 dBFS | 8 to 12 dB |
@@ -187,7 +191,7 @@ plugin binary loaded.
 | Bass sidebands on a 7 kHz tone (60 Hz at −6 dBFS) | −57 dB |
 | Alias spur, 15 kHz @ −6 dBFS | −118 dBc |
 | Everything folded back, 15 kHz @ −6 dBFS, Drive 30 % / 100 %, 44.1 kHz | −111 / −92 dB |
-| Everything folded back, two tracks at 13.1 + 15.3 kHz, −6 dBFS, Summing 100 %, 44.1 kHz | −116 dB (Drive 100 %: −89 dB) |
+| Everything folded back, two tracks at 13.16 + 15.79 kHz, −6 dBFS, Summing 100 %, 44.1 kHz | −116 dB (Drive 100 %: −87 dB) |
 | Crosstalk, Drive 0 → 1 | −74 dB → −60 dB |
 | Noise floor, 16 channels | −108.5 dBFS RMS (about −120 for one, −105 for 32) |
 | Output identical at any host block size (1 / 64 / 4096) | yes |

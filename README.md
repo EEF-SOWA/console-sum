@@ -1,55 +1,148 @@
 # Console Sum
 
-A summing console you insert and forget. The interaction grows with the number of tracks, because
-the channel encoder and the bus decoder are an exact mathematical pair — one track cancels to the
-last bit, thirty-two do not.
+Analog-style console summing as a VST3 plugin. Put one instance on every track in **Channel** mode
+and one on the mix bus in **Bus** mode. The channel encoder and the bus decoder are an exact
+mathematical pair, so one track cancels out and the character comes only from tracks meeting on the
+bus: the more tracks, the more they interact.
 
-VST3, standalone and a Max for Live device, 0 samples latency, ~4.5 % of one core for a 32-channel bus.
+<p align="center">
+  <img src="docs/ui-channel.png" width="384" alt="Console Sum in Channel mode: VU meter, Fader, Summing and the linked channel count">
+  <img src="docs/ui-bus.png" width="384" alt="Console Sum in Bus mode: VU meter, six console models, Drive, Summing, Channels, Output, Bleed and Load">
+</p>
 
-See [MANUAL.md](MANUAL.md) for how to use it, what the controls do, and the measured limits.
+*Both screenshots are rendered by the plugin's own UI code with sample settings and levels.*
 
-## Build
+- **Six console models** on the bus: Neutral, Neve, SSL, API, Harrison and Dangerous.
+- **Linked instances**: Summing is shared by every instance in the same host process, and the bus
+  counts the live channels for you.
+- **Every instance is a different unit**: small per-unit tolerances in EQ, gain, harmonics and noise.
+- **0 samples of latency**, about 4.5 % of one core for a 32-channel bus.
+- **Max for Live device** that hosts the VST3 and links with it.
 
-```sh
-cargo test                      # 67 tests: null, IMD growth, aliasing, hysteresis, loading,
-                                #   block-size and sample-rate invariance, golden render
-cargo run --release --bin console_sum            # standalone, no DAW needed
-cargo run --release -p xtask -- bundle console_sum --release
-# -> target/bundled/console_sum.{vst3,app}
-```
+[MANUAL.md](MANUAL.md) explains every control and lists the measured limits.
 
-Install (per-user, no admin):
+## Quick start
 
-```sh
-cp -R target/bundled/console_sum.vst3 ~/Library/Audio/Plug-Ins/VST3/
-```
+1. Insert Console Sum on every track, before the DAW fader. Leave it on **Channel**.
+2. Insert it on the mix bus and switch it to **Bus**.
+3. Keep the DAW faders at 0 dB and mix with the plugin's **Fader**. Aim for peaks near 0 VU
+   (−18 dBFS).
+4. Pick a console model on the bus, then set **Drive** and **Summing**.
 
-Measure the DSP (ignored by default; prints gain, H2, H3, DC, aliasing):
-`cargo test --release --lib -- --ignored bench_table --nocapture`. Folded energy per model and
-Drive: `cargo test --release --lib -- --ignored alias_table --nocapture`.
-To compare against the reference plugins, re-run `tools/measure.py` and diff against
-`docs/validation/2026-11-11-bx-reference/`.
+## Controls
 
-Requires a stable Rust toolchain. `nih_plug` is pinned to a git revision.
+| Control | Mode | Function |
+|---|---|---|
+| Fader | Channel | Level before the encoder, −60 to +12 dB |
+| Summing | Both | Amount of interaction between tracks. Shared by all linked instances |
+| Model | Bus | Which console the bus behaves like |
+| Drive | Bus | How hard the output stage is pushed. **Zero**, **Light** and **Heavy** are starting points |
+| Channels | Bus | Track count the console reacts to: bandwidth, drive and noise. **Auto CH** counts live instances |
+| Output | Bus | Makeup gain after the decoder, −12 to +12 dB |
+| Bleed, Load | Bus | Crosstalk source and supply sag, driven by a sidechain. No effect with nothing routed |
+| Unit | Both | This instance's tolerances. **CAL** is the calibrated unit, **RND** picks a random one |
+| Clean | Both | Runs only the encode/decode pair. The controls it bypasses fade on the panel |
 
-## Layout
+Drag a knob to set it, hold Shift for fine steps, double-click to type, and Cmd/Ctrl-click to reset.
 
-| File | Contents |
+### Console models
+
+| Model | THD, 1 kHz at −2 dBFS, Drive 30 % | THD, 100 Hz at −2 dBFS, Drive 100 % | Character |
+|---|---|---|---|
+| Neutral | −51.5 dB | −17.8 dB | The original Console Sum voicing |
+| Neve | −63.9 dB | −34.2 dB, even | Transformer core, low end first, a little noisier |
+| SSL | −90.2 dB | −25.9 dB, odd | Very clean until pushed, then breaks up hard |
+| API | −74.2 dB | −25.2 dB, odd | Steeper bass corner, bass bleeds between L and R |
+| Harrison | −78.6 dB | −33.7 dB, even | Mild core, low crosstalk |
+| Dangerous | −84.4 dB | −38.2 dB, even | Almost no core, flat to 50 kHz |
+
+The models are built from published specifications, not from the circuits or from recordings of the
+hardware. Sources and design choices are in
+[docs/2026-11-18-console-model-targets.md](docs/2026-11-18-console-model-targets.md).
+
+## Formats
+
+| Format | Status |
 |---|---|
-| `src/dsp.rs` | The cubic encode/decode pair, transformer path, crosstalk, loading, tolerance EQ, console model profiles |
-| `src/hysteresis.rs` | Jiles-Atherton core, field-domain integration |
-| `src/lib.rs` | Parameters, audio IO, process |
-| `src/link.rs` | Process-wide Summing / channel-count link between instances |
-| `src/editor/` | egui front panel (`mod.rs`, `theme.rs`, `widgets.rs`) |
-| `max/ConsoleSum.amxd` | Max for Live device hosting the VST3 in `vst~`; written by `tools/make_amxd.py` |
-| `MANUAL.md` | Product manual |
-| `tools/measure.py` | Offline measurement vs bx_console (pedalboard) and Waves NLS (`tools/auhost.swift`); `tools/render_abx.py` blind A/B set |
-| `tools/render_models.py` | Blind listening set: plain sum and every console model |
-| `docs/validation/` | Measurement evidence |
+| VST3 | macOS and Windows, built by CI |
+| Standalone | macOS and Windows, built by CI |
+| Max for Live | `max/ConsoleSum.amxd`, needs the VST3 installed |
+| AU, CLAP | Not provided |
 
-## Status
+There are no signed or notarized builds and no installer yet, so build from source.
 
-Validated with `pluginval --strictness-level 10` (VST3). CLAP was dropped for the MVP, so its
-`clap-validator` results no longer apply.
-Not yet: AU (by decision), Windows signing and
-macOS notarization (needs an Apple developer account), presets, licensing. CI builds Windows and macOS.
+## Build and install
+
+You need a stable Rust toolchain.
+
+```sh
+cargo run --release -p xtask -- bundle console_sum --release   # target/bundled/console_sum.{vst3,app}
+cp -R target/bundled/console_sum.vst3 ~/Library/Audio/Plug-Ins/VST3/   # macOS, current user
+cargo run --release --bin console_sum                          # standalone, no DAW needed
+```
+
+### Max for Live
+
+Install the VST3 first, then copy `max/ConsoleSum.amxd` to
+`User Library/Presets/Audio Effects/Max Audio Effect/`. The device exposes Mode, Model, Summing,
+Drive, Fader, Output, Channels, Unit and Clean; **EDIT** opens the full plugin window. Bleed and Load
+are left out because they need a sidechain. `python3 tools/make_amxd.py` rebuilds the device.
+
+## Test
+
+```sh
+cargo test                     # DSP, link and UI layout
+cargo clippy --all-targets
+python3 tools/render_ui.py     # redraws both screenshots, no window or GPU needed
+```
+
+The DSP tests cover the single-track null, intermodulation growth, aliasing, block sizes, sample
+rates, non-finite input and a golden render. The layout test draws both modes with every model and
+fails on clipped text, overlapping text or content that does not fit.
+
+On Linux the build needs the X11, XCB, OpenGL, ALSA and JACK development packages.
+
+Measurement tables, ignored by default:
+
+```sh
+cargo test --release --lib -- --ignored bench_table --nocapture   # gain, H2, H3, DC, aliasing
+cargo test --release --lib -- --ignored alias_table --nocapture   # folded energy per model and Drive
+```
+
+## Validation status
+
+| Gate | Status |
+|---|---|
+| `cargo test` | Passes: 73 tests, 7 ignored (macOS arm64 & Linux x86_64, 2026-12-27) |
+| `cargo clippy --all-targets` | No lints in this code. The VST3 export macro in `nih_plug` triggers a future-compatibility warning |
+| `pluginval --strictness-level 10`, VST3 | Passes (macOS arm64, 2026-12-27) |
+| Current UI in a DAW | Not checked |
+| Max for Live device with the current UI | Not checked |
+
+Measurements against other plugins are in
+[docs/validation/2026-11-11-bx-reference/](docs/validation/2026-11-11-bx-reference/README.md).
+
+## Source layout
+
+| Path | Contents |
+|---|---|
+| `src/dsp.rs` | Encode/decode pair, output stage, crosstalk, loading, console models |
+| `src/hysteresis.rs` | Jiles-Atherton transformer core |
+| `src/lib.rs` | Parameters, audio I/O and processing |
+| `src/link.rs` | Shared Summing and channel count between instances |
+| `src/editor/` | Front panel (egui) and its headless renderer |
+| `max/` | Max for Live device |
+| `tools/` | Measurement, listening-test and rendering scripts |
+
+## License
+
+`Cargo.toml` declares ISC for this source code. There is no `LICENSE` file yet.
+
+The VST3 bindings used by `nih_plug` ([vst3-sys](https://github.com/RustAudio/vst3-sys)) are GPLv3, so
+a distributed VST3 build must comply with the GPLv3.
+
+The embedded fonts, Barlow Condensed, Inter and JetBrains Mono, are used under the SIL Open Font
+License 1.1. The license texts are in `assets/fonts/`.
+
+Product and company names belong to their owners. They identify the consoles whose published
+specifications guided each model. EON Audio is not affiliated with or endorsed by them.
