@@ -1,5 +1,7 @@
 # Console Sum
 
+**English** | [한국어](README.ko.md)
+
 Analog-style console summing as a VST3 plugin. Put one instance on every track in **Channel** mode
 and one on the mix bus in **Bus** mode. The channel encoder and the bus decoder are an exact
 mathematical pair, so one track cancels out and the character comes only from tracks meeting on the
