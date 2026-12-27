@@ -125,7 +125,7 @@ cargo test --release --lib -- --ignored alias_table --nocapture   # 모델 및 D
 
 ## 라이선스
 
-이 소스 코드에는 `Cargo.toml`에 따라 ISC 라이선스가 적용됩니다. 별도의 `LICENSE` 파일은 아직 없습니다.
+이 소스 코드는 ISC 라이선스를 따릅니다([LICENSE](LICENSE) 참고, `Cargo.toml`에도 명시).
 
 `nih_plug`가 사용하는 VST3 바인딩([vst3-sys](https://github.com/RustAudio/vst3-sys))은 GPLv3 라이선스이므로, 배포되는 VST3 빌드는 GPLv3를 준수해야 합니다.
 

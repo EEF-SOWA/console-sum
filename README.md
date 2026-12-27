@@ -138,7 +138,8 @@ Measurements against other plugins are in
 
 ## License
 
-`Cargo.toml` declares ISC for this source code. There is no `LICENSE` file yet.
+This source code is licensed under the ISC License; see [LICENSE](LICENSE) (also declared in
+`Cargo.toml`).
 
 The VST3 bindings used by `nih_plug` ([vst3-sys](https://github.com/RustAudio/vst3-sys)) are GPLv3, so
 a distributed VST3 build must comply with the GPLv3.
