@@ -27,7 +27,7 @@ To fit the reference summing workflow (Waves NLS, Brainworx bx_console, Slate VC
 
 ---
 
-## For this codebase (`/Users/sungha/dev/console-sum` & `design-quality-rubric.md`)
+## For this codebase (`~/dev/console-sum` & `design-quality-rubric.md`)
 
 | Need (Reference + Rubric) | Current Status in Repo | Plan / What to Change |
 |---|---|---|

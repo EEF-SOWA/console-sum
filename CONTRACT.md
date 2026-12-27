@@ -5,12 +5,12 @@
 # console-sum — interface contract (read-only, do not edit)
 
 Standalone nih-plug VST3/CLAP plugin implementing the design in
-`/Users/sungha/dev/multi-fx-rack/docs/2026-11-11-summing-plugin-design.md`.
+`~/dev/multi-fx-rack/docs/2026-11-11-summing-plugin-design.md`.
 
 Split of work:
 - `src/dsp.rs` — std-only DSP, no nih_plug imports. Owns all state and all `#[cfg(test)]` tests.
 - `src/lib.rs` + `src/editor.rs` + `Cargo.toml` — plugin shell, params, egui editor. Calls only the API below.
-- `xtask/` — copy of `/Users/sungha/dev/multi-fx-rack/xtask` (3-line nih_plug_xtask launcher).
+- `xtask/` — copy of `~/dev/multi-fx-rack/xtask` (3-line nih_plug_xtask launcher).
 
 Nobody edits a file outside their own list.
 
@@ -97,7 +97,7 @@ y     = u - u_prev                // one-sample memory
 y     = dc_block(y)               // R = 0.9995, y - x_prev + R*y_prev  (≈3.5 Hz)
 g     = (1.0 + 6.0*drive) * (1.0 + 0.1*sqrt(N))
 ```
-ADAA tanh: copy the working implementation from `/Users/sungha/dev/multi-fx-rack/src/fx.rs`
+ADAA tanh: copy the working implementation from `~/dev/multi-fx-rack/src/fx.rs`
 (`struct Adaa`, ~line 85-130) — 1st-order antiderivative `ln(cosh)`, f64, `dx.abs() < 1e-6` fallback.
 
 Bandwidth LP: 1st-order one-pole at `fc = max(8000, 22000 - 120*(N-1))` Hz.
