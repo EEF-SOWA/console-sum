@@ -388,7 +388,7 @@ impl Plugin for ConsoleSum {
 }
 
 impl Vst3Plugin for ConsoleSum {
-    const VST3_CLASS_ID: [u8; 16] = *b"ConsoleSumSungha";
+    const VST3_CLASS_ID: [u8; 16] = *b"EonSumzero000001";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] =
         &[Vst3SubCategory::Fx, Vst3SubCategory::Stereo];
 }
